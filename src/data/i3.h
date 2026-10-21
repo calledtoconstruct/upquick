@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -34,9 +35,10 @@ bool i3_parse_string_field(const std::string &payload, const char *key, std::str
 // Exact subscribe body. Window events carry fullscreen only; they are not snapshot fields.
 std::string i3_subscribe_payload();
 
-// True when *fullscreen should be written. Reads change and container.fullscreen_mode only.
-// "fullscreen_mode" sets the flag from that integer. Any other change sets it only when non-zero.
-bool i3_window_fullscreen(const std::string &payload, bool *fullscreen);
+// Updates *ids from one window payload. Returns true when emptiness changes.
+// "fullscreen_mode" 0 erases that container id. Any other value inserts it.
+// Any other change inserts only when fullscreen_mode is non-zero. No numeric id leaves *ids alone.
+bool i3_window_fullscreen_ids(const std::string &payload, std::set<int> *ids);
 
 std::vector<I3Workspace> workspaces_by_index(std::vector<I3Workspace> workspaces);
 std::string workspace_scroll_name(const std::vector<I3Workspace> &workspaces, int direction);
@@ -67,6 +69,7 @@ public:
     I3Phase phase() const;
     const std::string &mode() const;
     const std::vector<I3Workspace> &workspaces() const;
+    // True while the tracked container-id set is non-empty. Ids are not snapshot fields.
     bool fullscreen() const;
     std::uint64_t generation() const;
 
@@ -81,5 +84,5 @@ private:
     std::vector<I3Workspace> workspaces_;
     std::uint64_t generation_ = 0;
     bool ever_up_ = false;
-    bool fullscreen_ = false;
+    std::set<int> fullscreen_ids_;
 };

@@ -389,6 +389,9 @@ void UpQuickSurface::follow(const MotionFrame &frame, bool new_motion)
             timer_->stop();
         clock_.invalidate();
         if (widget_mapped_ || isVisible()) {
+            const int w = std::max(1, frame.box.width);
+            const int h = std::max(1, frame.box.height);
+            setGeometry(frame.box.x, frame.box.y, w, h);
             release_grabs();
             hide();
             if (widget_mapped_)

@@ -115,9 +115,9 @@ std::string i3_subscribe_payload()
     return "[\"workspace\",\"mode\",\"window\"]";
 }
 
-bool i3_window_fullscreen(const std::string &payload, bool *fullscreen)
+bool i3_window_fullscreen_ids(const std::string &payload, std::set<int> *ids)
 {
-    if (fullscreen == nullptr)
+    if (ids == nullptr)
         return false;
     JsonValue root;
     if (!json_parse(payload, &root) || root.type != JsonValue::Type::Object)
@@ -128,19 +128,26 @@ bool i3_window_fullscreen(const std::string &payload, bool *fullscreen)
     const JsonValue *container = root.find("container");
     if (container == nullptr)
         return false;
+    const JsonValue *id_value = container->find("id");
+    if (id_value == nullptr || id_value->type != JsonValue::Type::Number)
+        return false;
     const JsonValue *mode = container->find("fullscreen_mode");
     if (mode == nullptr || mode->type != JsonValue::Type::Number)
         return false;
+    const int id = id_value->as_int(0);
     const int value = mode->as_int(0);
+    const bool was_full = !ids->empty();
     if (change->text == "fullscreen_mode") {
-        *fullscreen = value != 0;
-        return true;
+        if (value == 0)
+            ids->erase(id);
+        else
+            ids->insert(id);
+    } else if (value != 0) {
+        ids->insert(id);
+    } else {
+        return false;
     }
-    if (value > 0) {
-        *fullscreen = true;
-        return true;
-    }
-    return false;
+    return was_full != !ids->empty();
 }
 
 bool i3_parse_workspaces(const std::string &payload, std::vector<I3Workspace> *workspaces)
@@ -311,7 +318,7 @@ bool I3Client::send_all(const std::string &bytes)
 bool I3Client::connect_path(const std::string &path)
 {
     close();
-    fullscreen_ = false;
+    fullscreen_ids_.clear();
     phase_ = I3Phase::Pending;
     if (path.empty() || path.size() >= sizeof(sockaddr_un::sun_path))
         return false;
@@ -345,6 +352,7 @@ void I3Client::close()
         fd_ = -1;
     }
     framer_ = I3Framer();
+    fullscreen_ids_.clear();
     if (ever_up_)
         phase_ = I3Phase::Down;
 }
@@ -359,10 +367,8 @@ void I3Client::handle(std::uint32_t type, const std::string &payload)
     const bool event = (type & kEventBit) != 0;
     const std::uint32_t kind = type & 0x7fffffffu;
     if (event && kind == kWindowEvent) {
-        bool next = false;
-        if (!i3_window_fullscreen(payload, &next) || next == fullscreen_)
+        if (!i3_window_fullscreen_ids(payload, &fullscreen_ids_))
             return;
-        fullscreen_ = next;
         ++generation_;
         return;
     }
@@ -454,7 +460,7 @@ const std::vector<I3Workspace> &I3Client::workspaces() const
 
 bool I3Client::fullscreen() const
 {
-    return fullscreen_;
+    return !fullscreen_ids_.empty();
 }
 
 std::uint64_t I3Client::generation() const

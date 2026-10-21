@@ -12,6 +12,7 @@
 #include "data/volume.h"
 
 #include <cstdio>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -324,30 +325,53 @@ void check_window()
 {
     expect_str(i3_subscribe_payload(), "[\"workspace\",\"mode\",\"window\"]", "subscribe window", __LINE__);
 
-    bool flag = true;
-    expect(!i3_window_fullscreen("{\"change\":\"focus\"}", &flag), "missing container does not write",
+    std::set<int> ids;
+    ids.insert(7);
+    expect(!i3_window_fullscreen_ids("{\"change\":\"focus\"}", &ids), "missing container does not write",
            __LINE__);
-    expect(flag, "missing container leaves the flag", __LINE__);
+    expect(ids.size() == 1 && ids.count(7) == 1, "missing container leaves the set", __LINE__);
 
+    ids.clear();
     const std::string on =
-        "{\"change\":\"fullscreen_mode\",\"container\":{\"fullscreen_mode\":1,\"name\":\"secret\","
+        "{\"change\":\"fullscreen_mode\",\"container\":{\"id\":4,\"fullscreen_mode\":1,\"name\":\"secret\","
         "\"app_id\":\"browser\",\"output\":\"HDMI-1\",\"window_title\":\"secret\"}}";
-    expect(i3_window_fullscreen(on, &flag), "fullscreen change writes", __LINE__);
-    expect(flag, "fullscreen on", __LINE__);
-    expect(i3_window_fullscreen("{\"change\":\"fullscreen_mode\",\"container\":{\"fullscreen_mode\":0}}",
-                                &flag),
-           "leaving fullscreen writes", __LINE__);
-    expect(!flag, "fullscreen off", __LINE__);
-
-    expect(!i3_window_fullscreen(
-               "{\"change\":\"focus\",\"container\":{\"fullscreen_mode\":0,\"name\":\"secret\","
+    expect(i3_window_fullscreen_ids(on, &ids), "fullscreen change writes", __LINE__);
+    expect(ids.count(4) == 1 && ids.size() == 1, "fullscreen on", __LINE__);
+    expect(!i3_window_fullscreen_ids(
+               "{\"change\":\"fullscreen_mode\",\"container\":{\"fullscreen_mode\":0}}", &ids),
+           "no numeric container id does not clear", __LINE__);
+    expect(ids.count(4) == 1, "set unchanged without an id", __LINE__);
+    expect(!i3_window_fullscreen_ids(
+               "{\"change\":\"fullscreen_mode\",\"container\":{\"id\":\"4\",\"fullscreen_mode\":0}}", &ids),
+           "string container id does not clear", __LINE__);
+    expect(!i3_window_fullscreen_ids(
+               "{\"change\":\"focus\",\"container\":{\"id\":4,\"fullscreen_mode\":0,\"name\":\"secret\","
                "\"output\":\"HDMI-1\"}}",
-               &flag),
+               &ids),
            "other change does not clear", __LINE__);
-    expect(!flag, "still off", __LINE__);
-    expect(i3_window_fullscreen("{\"change\":\"focus\",\"container\":{\"fullscreen_mode\":1}}", &flag),
+    expect(ids.count(4) == 1, "still on", __LINE__);
+    expect(i3_window_fullscreen_ids(
+               "{\"change\":\"fullscreen_mode\",\"container\":{\"id\":4,\"fullscreen_mode\":0}}", &ids),
+           "leaving fullscreen writes", __LINE__);
+    expect(ids.empty(), "fullscreen off", __LINE__);
+    expect(i3_window_fullscreen_ids("{\"change\":\"focus\",\"container\":{\"id\":4,\"fullscreen_mode\":1}}",
+                                    &ids),
            "other change sets when fullscreen is on", __LINE__);
-    expect(flag, "now on", __LINE__);
+    expect(ids.count(4) == 1, "now on", __LINE__);
+
+    std::set<int> both;
+    expect(i3_window_fullscreen_ids(
+               "{\"change\":\"fullscreen_mode\",\"container\":{\"id\":1,\"fullscreen_mode\":1}}", &both),
+           "container 1 fullscreen", __LINE__);
+    expect(!both.empty(), "fullscreen() true after container 1", __LINE__);
+    expect(!i3_window_fullscreen_ids(
+               "{\"change\":\"fullscreen_mode\",\"container\":{\"id\":2,\"fullscreen_mode\":0}}", &both),
+           "container 2 off does not change the flag", __LINE__);
+    expect(both.count(1) == 1 && both.count(2) == 0, "fullscreen() stays true", __LINE__);
+    expect(i3_window_fullscreen_ids(
+               "{\"change\":\"fullscreen_mode\",\"container\":{\"id\":1,\"fullscreen_mode\":0}}", &both),
+           "container 1 fullscreen off", __LINE__);
+    expect(both.empty(), "fullscreen() becomes false", __LINE__);
 
     I3Snapshot snapshot;
     snapshot.seq = 4;
