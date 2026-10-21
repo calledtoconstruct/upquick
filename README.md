@@ -6,9 +6,20 @@ Omarchy and Quickshell are the conceptual model. This project does not load that
 
 The design is [docs/design.md](docs/design.md). It was written from the closed research issues. The Up tree at `/home/joseph/code/up` stays unchanged until PR 6 in that design.
 
-## Issues
+## Base plugin pack
 
-All thirteen issues are closed. Each note is a comment on the issue. The workflow label on a finished issue is `state::done`.
+The design as written hosts calendar and volume cards. A contract amendment adds three first-party cards that still only draw snapshots: local weather, a world clock, and a battery detail. The shell owns any weather request and any zone calculation. Those plugin issues stay ready until the amendment is on `main`.
+
+| Issue | State | Work |
+| --- | --- | --- |
+| [#14](http://meriupol.local:8080/joseph/upquick/-/work_items/14) | contract amendment | Slots and snapshots for the pack |
+| [#15](http://meriupol.local:8080/joseph/upquick/-/work_items/15) | ready | Local weather card |
+| [#16](http://meriupol.local:8080/joseph/upquick/-/work_items/16) | ready | World clock card |
+| [#17](http://meriupol.local:8080/joseph/upquick/-/work_items/17) | ready | Battery card |
+
+## Closed research
+
+Issues #1–#13 are closed. Each note is a comment on the issue. The workflow label on a finished issue is `state::done`.
 
 | Issue | Result |
 | --- | --- |
