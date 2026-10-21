@@ -43,6 +43,30 @@ void set_wm_class(xcb_connection_t *connection, xcb_window_t window)
                         XCB_ATOM_STRING, 8, sizeof(wm_class), wm_class);
 }
 
+PopupAtoms intern_popup_atoms(xcb_connection_t *connection)
+{
+    PopupAtoms atoms;
+    atoms.window_type = intern_atom(connection, "_NET_WM_WINDOW_TYPE");
+    atoms.window_type_popup_menu = intern_atom(connection, "_NET_WM_WINDOW_TYPE_POPUP_MENU");
+    return atoms;
+}
+
+void set_surface_class(xcb_connection_t *connection, xcb_window_t window)
+{
+    // Instance upquick, class UpQuickSurface. Two NUL-terminated strings, same as the bar.
+    const char wm_class[] = "upquick\0UpQuickSurface";
+    xcb_change_property(connection, XCB_PROP_MODE_REPLACE, window, XCB_ATOM_WM_CLASS,
+                        XCB_ATOM_STRING, 8, sizeof(wm_class), wm_class);
+}
+
+void set_popup_menu_type(xcb_connection_t *connection, xcb_window_t window, const PopupAtoms &atoms)
+{
+    if (atoms.window_type == XCB_ATOM_NONE || atoms.window_type_popup_menu == XCB_ATOM_NONE)
+        return;
+    xcb_change_property(connection, XCB_PROP_MODE_REPLACE, window, atoms.window_type, XCB_ATOM_ATOM,
+                        32, 1, &atoms.window_type_popup_menu);
+}
+
 void set_dock_type(xcb_connection_t *connection, xcb_window_t window, const DockAtoms &atoms)
 {
     if (atoms.window_type == XCB_ATOM_NONE || atoms.window_type_dock == XCB_ATOM_NONE)
@@ -98,6 +122,12 @@ void delete_strut(xcb_connection_t *connection, xcb_window_t window, const DockA
 void clear_override_redirect(xcb_connection_t *connection, xcb_window_t window)
 {
     const uint32_t value = 0;
+    xcb_change_window_attributes(connection, window, XCB_CW_OVERRIDE_REDIRECT, &value);
+}
+
+void set_override_redirect(xcb_connection_t *connection, xcb_window_t window)
+{
+    const uint32_t value = 1;
     xcb_change_window_attributes(connection, window, XCB_CW_OVERRIDE_REDIRECT, &value);
 }
 

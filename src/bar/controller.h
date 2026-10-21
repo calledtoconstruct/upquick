@@ -2,6 +2,7 @@
 
 #include "bar/layout.h"
 #include "data/actions.h"
+#include "surface/surface.h"
 
 #include <QAbstractNativeEventFilter>
 #include <QByteArray>
@@ -15,7 +16,7 @@ class QTimer;
 class UpQuickBar;
 class PulseVolume;
 
-class DockController : public QAbstractNativeEventFilter, public BarActions {
+class DockController : public QAbstractNativeEventFilter, public BarActions, public PopupHost {
 public:
     explicit DockController(UpQuickBar *bar);
     ~DockController() override;
@@ -31,6 +32,9 @@ public:
     void focus_workspace(const std::string &name) override;
     void scroll_workspace(int direction) override;
     void scroll_volume(int direction) override;
+    void close_popup() override;
+    void modules_painted(const std::vector<ModuleSpan> &modules) override;
+    void popup_changed(const std::string &module_id, bool mapped) override;
 
 private:
     void apply();
@@ -48,8 +52,10 @@ private:
     void note_i3();
     void start_timers();
     void stop_timers();
+    void sync_place();
 
     UpQuickBar *bar_ = nullptr;
+    UpQuickSurface *surface_ = nullptr;
     std::string pin_;
     int pin_child_ = -1;
     bool have_output_ = false;

@@ -21,6 +21,9 @@ constexpr std::uint32_t kCommand = 0;
 constexpr std::uint32_t kGetWorkspaces = 1;
 constexpr std::uint32_t kSubscribe = 2;
 constexpr std::uint32_t kGetBindingState = 12;
+constexpr std::uint32_t kEventBit = 0x80000000u;
+// IPC type 3 is GET_OUTPUTS. A window event is the same number with the high bit set.
+constexpr std::uint32_t kWindowEvent = 3;
 
 void append_u32(std::string *out, std::uint32_t value)
 {
@@ -105,6 +108,39 @@ std::string i3_json(const I3Snapshot &snapshot)
     writer.end_array();
     writer.end_object();
     return writer.str();
+}
+
+std::string i3_subscribe_payload()
+{
+    return "[\"workspace\",\"mode\",\"window\"]";
+}
+
+bool i3_window_fullscreen(const std::string &payload, bool *fullscreen)
+{
+    if (fullscreen == nullptr)
+        return false;
+    JsonValue root;
+    if (!json_parse(payload, &root) || root.type != JsonValue::Type::Object)
+        return false;
+    const JsonValue *change = root.find("change");
+    if (change == nullptr || change->type != JsonValue::Type::String)
+        return false;
+    const JsonValue *container = root.find("container");
+    if (container == nullptr)
+        return false;
+    const JsonValue *mode = container->find("fullscreen_mode");
+    if (mode == nullptr || mode->type != JsonValue::Type::Number)
+        return false;
+    const int value = mode->as_int(0);
+    if (change->text == "fullscreen_mode") {
+        *fullscreen = value != 0;
+        return true;
+    }
+    if (value > 0) {
+        *fullscreen = true;
+        return true;
+    }
+    return false;
 }
 
 bool i3_parse_workspaces(const std::string &payload, std::vector<I3Workspace> *workspaces)
@@ -275,6 +311,7 @@ bool I3Client::send_all(const std::string &bytes)
 bool I3Client::connect_path(const std::string &path)
 {
     close();
+    fullscreen_ = false;
     phase_ = I3Phase::Pending;
     if (path.empty() || path.size() >= sizeof(sockaddr_un::sun_path))
         return false;
@@ -292,7 +329,7 @@ bool I3Client::connect_path(const std::string &path)
     if (flags >= 0)
         ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
     fd_ = fd;
-    const std::string subscribe = i3_encode(kSubscribe, "[\"workspace\",\"mode\"]");
+    const std::string subscribe = i3_encode(kSubscribe, i3_subscribe_payload());
     if (!send_all(subscribe) || !send_all(i3_encode(kGetWorkspaces, ""))
         || !send_all(i3_encode(kGetBindingState, ""))) {
         close();
@@ -319,7 +356,16 @@ int I3Client::fd() const
 
 void I3Client::handle(std::uint32_t type, const std::string &payload)
 {
+    const bool event = (type & kEventBit) != 0;
     const std::uint32_t kind = type & 0x7fffffffu;
+    if (event && kind == kWindowEvent) {
+        bool next = false;
+        if (!i3_window_fullscreen(payload, &next) || next == fullscreen_)
+            return;
+        fullscreen_ = next;
+        ++generation_;
+        return;
+    }
     if (kind == kGetWorkspaces) {
         std::vector<I3Workspace> workspaces;
         if (!i3_parse_workspaces(payload, &workspaces))
@@ -404,6 +450,11 @@ const std::string &I3Client::mode() const
 const std::vector<I3Workspace> &I3Client::workspaces() const
 {
     return workspaces_;
+}
+
+bool I3Client::fullscreen() const
+{
+    return fullscreen_;
 }
 
 std::uint64_t I3Client::generation() const

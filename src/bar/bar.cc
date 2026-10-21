@@ -7,6 +7,7 @@
 #include <QFont>
 #include <QFontMetrics>
 #include <QGuiApplication>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPaintEvent>
@@ -59,6 +60,30 @@ bool UpQuickBar::is_mapped() const
 void UpQuickBar::set_actions(BarActions *actions)
 {
     actions_ = actions;
+}
+
+void UpQuickBar::set_popup_module(const std::string &id)
+{
+    if (popup_module_ == id)
+        return;
+    popup_module_ = id;
+    update();
+}
+
+std::vector<ModuleSpan> UpQuickBar::module_rects() const
+{
+    std::vector<ModuleSpan> spans;
+    spans.reserve(hits_.size());
+    for (const Hit &hit : hits_) {
+        ModuleSpan span;
+        span.id = hit.module.id;
+        span.x = hit.rect.x();
+        span.y = hit.rect.y();
+        span.width = hit.rect.width();
+        span.height = hit.rect.height();
+        spans.push_back(span);
+    }
+    return spans;
 }
 
 void UpQuickBar::set_row(const BarRow &row)
@@ -264,6 +289,17 @@ void UpQuickBar::paintEvent(QPaintEvent *)
         }
         right = draw_module(right, row_.right[i]);
     }
+
+    if (!popup_module_.empty()) {
+        for (const Hit &hit : hits_) {
+            if (hit.module.id != popup_module_)
+                continue;
+            const int y = hit.rect.y() + hit.rect.height() - 2;
+            painter.fillRect(QRect(hit.rect.x(), y, hit.rect.width(), 2), accent);
+        }
+    }
+    if (actions_ != nullptr)
+        actions_->modules_painted(module_rects());
 }
 
 void UpQuickBar::mousePressEvent(QMouseEvent *event)
@@ -276,13 +312,24 @@ void UpQuickBar::mousePressEvent(QMouseEvent *event)
             continue;
         if (hit.module.id == "workspace") {
             actions_->focus_workspace(hit.module.workspace_name);
+            actions_->close_popup();
             return;
         }
-        const ClickResult click = module_click(hit.module.id);
-        if (click.command)
-            actions_->run_command(click.id);
+        const PressResult press = module_press(hit.module.id);
+        if (press.kind == PressKind::Command)
+            actions_->run_command(press.id);
+        if (press.close)
+            actions_->close_popup();
         return;
     }
+}
+
+void UpQuickBar::keyPressEvent(QKeyEvent *event)
+{
+    if (event != nullptr && event->key() == Qt::Key_Escape && actions_ != nullptr)
+        actions_->close_popup();
+    else
+        QWidget::keyPressEvent(event);
 }
 
 void UpQuickBar::wheelEvent(QWheelEvent *event)

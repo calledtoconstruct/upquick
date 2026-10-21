@@ -21,11 +21,14 @@ public:
     bool is_mapped() const;
     void set_actions(BarActions *actions);
     void set_row(const BarRow &row);
+    void set_popup_module(const std::string &id);
+    std::vector<ModuleSpan> module_rects() const;
 
 protected:
     void showEvent(QShowEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
     bool event(QEvent *event) override;
 
@@ -43,6 +46,7 @@ private:
     StrutPartial strut_{};
     BarRow row_{};
     BarActions *actions_ = nullptr;
+    std::string popup_module_;
 
     struct Hit {
         QRect rect;

@@ -101,13 +101,21 @@ DockController::DockController(UpQuickBar *bar)
     : bar_(bar)
     , pulse_(new PulseVolume)
 {
-    if (bar_ != nullptr)
-        bar_->set_actions(this);
+    if (bar_ == nullptr)
+        return;
+    bar_->set_actions(this);
+    surface_ = new UpQuickSurface(bar_);
+    surface_->set_host(this);
 }
 
 DockController::~DockController()
 {
     stop_timers();
+    if (surface_ != nullptr) {
+        surface_->unmap_popup();
+        surface_->set_host(nullptr);
+        surface_ = nullptr;
+    }
     reap_pin_child();
     i3_.close();
     delete pulse_;
@@ -184,7 +192,10 @@ void DockController::publish()
     facts.i3 = i3_snapshot_;
     facts.theme = theme_;
     facts.weather_available = false;
-    bar_->set_row(build_bar_row(facts));
+    const BarRow row = build_bar_row(facts);
+    bar_->set_row(row);
+    if (surface_ != nullptr)
+        surface_->set_theme(row.background, row.accent);
 }
 
 void DockController::sample_time()
@@ -229,6 +240,8 @@ void DockController::sample_disk()
 
 void DockController::note_i3()
 {
+    if (i3_.fullscreen() && surface_ != nullptr)
+        surface_->unmap_popup();
     if (i3_.phase() == I3Phase::Up) {
         I3Snapshot snapshot;
         snapshot.seq = ++i3_seq_;
@@ -325,6 +338,46 @@ void DockController::scroll_workspace(int direction)
         i3_.focus(name);
 }
 
+void DockController::close_popup()
+{
+    if (surface_ != nullptr)
+        surface_->close_popup();
+}
+
+void DockController::modules_painted(const std::vector<ModuleSpan> &modules)
+{
+    if (surface_ == nullptr || !have_output_)
+        return;
+    PopupPlace place;
+    place.output_x = x_;
+    place.output_y = y_;
+    place.output_width = width_;
+    place.output_height = height_;
+    place.modules = modules;
+    for (ModuleSpan &span : place.modules) {
+        span.x += x_;
+        span.y += y_;
+    }
+    surface_->set_place(place);
+}
+
+void DockController::popup_changed(const std::string &module_id, bool mapped)
+{
+    if (bar_ == nullptr)
+        return;
+    bar_->set_popup_module(mapped ? module_id : std::string());
+}
+
+void DockController::sync_place()
+{
+    if (bar_ == nullptr)
+        return;
+    modules_painted(bar_->module_rects());
+    if (surface_ == nullptr || bar_->internalWinId() == 0)
+        return;
+    surface_->set_bar_window(static_cast<xcb_window_t>(bar_->internalWinId()));
+}
+
 void DockController::scroll_volume(int direction)
 {
     if (pulse_ == nullptr || direction == 0)
@@ -374,6 +427,8 @@ void DockController::apply_pass()
         : randr_outputs(connection, root);
     const std::optional<Output> selected = select_output(pin_, outputs);
     if (!selected || selected->width <= 0) {
+        if (surface_ != nullptr)
+            surface_->unmap_popup();
         const bool was_mapped = bar_->is_mapped();
         bar_->unmap_dock();
         if (was_mapped)
@@ -392,6 +447,9 @@ void DockController::apply_pass()
         return;
     }
 
+    if (surface_ != nullptr)
+        surface_->unmap_popup();
+
     const bool was_mapped = bar_->is_mapped();
     if (!bar_->place_on(selected->x, selected->y, selected->width))
         return;
@@ -402,6 +460,7 @@ void DockController::apply_pass()
     y_ = selected->y;
     width_ = selected->width;
     height_ = selected->height;
+    sync_place();
     if (!was_mapped) {
         const StrutPartial strut = strut_partial(selected->x, selected->y, selected->width);
         std::fprintf(stderr,

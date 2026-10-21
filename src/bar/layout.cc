@@ -41,6 +41,23 @@ ClickResult module_click(const std::string &id)
     return result;
 }
 
+PressResult module_press(const std::string &id)
+{
+    PressResult result;
+    if (id == "memory" || id == "battery") {
+        result.kind = PressKind::Close;
+        result.close = true;
+        return result;
+    }
+    const ClickResult click = module_click(id);
+    if (!click.command)
+        return result;
+    result.kind = PressKind::Command;
+    result.id = click.id;
+    result.close = true;
+    return result;
+}
+
 BarRow build_bar_row(const BarFacts &facts)
 {
     const ThemeSnapshot theme = facts.theme.available ? facts.theme : default_theme(0);

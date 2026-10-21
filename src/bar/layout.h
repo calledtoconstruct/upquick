@@ -1,5 +1,6 @@
 #pragma once
 
+#include "animate/geom.h"
 #include "bar/icons.h"
 #include "bar/strut.h"
 #include "data/battery.h"
@@ -61,6 +62,15 @@ struct ClickResult {
     std::string id;
 };
 
+enum class PressKind { None, Close, Command };
+
+// close is independent of kind so a command can also dismiss an open card.
+struct PressResult {
+    PressKind kind = PressKind::None;
+    std::string id;
+    bool close = false;
+};
+
 // The dock calls these. Card modules do nothing while no plugin is loaded.
 class BarActions {
 public:
@@ -69,8 +79,11 @@ public:
     virtual void focus_workspace(const std::string &name) = 0;
     virtual void scroll_workspace(int direction) = 0;
     virtual void scroll_volume(int direction) = 0;
+    virtual void close_popup() = 0;
+    virtual void modules_painted(const std::vector<ModuleSpan> &) {}
 };
 
 std::string weather_label(bool available, const std::string &text);
 BarRow build_bar_row(const BarFacts &facts);
 ClickResult module_click(const std::string &id);
+PressResult module_press(const std::string &id);

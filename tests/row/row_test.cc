@@ -290,6 +290,76 @@ void check_clicks()
     }
 }
 
+void check_press()
+{
+    const PressResult menu = module_press("system-menu");
+    expect(menu.kind == PressKind::Command && menu.close, "menu closes and runs", __LINE__);
+    expect_str(menu.id, "system-menu", "menu command", __LINE__);
+    const PressResult cpu = module_press("cpu");
+    expect(cpu.kind == PressKind::Command && cpu.close, "cpu closes and runs", __LINE__);
+    expect_str(cpu.id, "system-monitor", "cpu command", __LINE__);
+    const PressResult filesystem = module_press("filesystem");
+    expect(filesystem.kind == PressKind::Command && filesystem.close, "filesystem closes and runs", __LINE__);
+    expect_str(filesystem.id, "disk-usage", "filesystem command", __LINE__);
+    const PressResult network = module_press("network");
+    expect(network.kind == PressKind::Command && network.close, "network closes and runs", __LINE__);
+    expect_str(network.id, "wifi", "network command", __LINE__);
+
+    const PressResult memory = module_press("memory");
+    expect(memory.kind == PressKind::Close && memory.close && memory.id.empty(), "memory only closes",
+           __LINE__);
+    const PressResult battery = module_press("battery");
+    expect(battery.kind == PressKind::Close && battery.close && battery.id.empty(), "battery only closes",
+           __LINE__);
+
+    const char *idle[] = {"date", "volume", "weather", "world-clock", "mode", "workspace"};
+    for (const char *id : idle) {
+        const PressResult press = module_press(id);
+        expect(press.kind == PressKind::None && !press.close && press.id.empty(), "click does not open",
+               __LINE__);
+    }
+}
+
+void check_window()
+{
+    expect_str(i3_subscribe_payload(), "[\"workspace\",\"mode\",\"window\"]", "subscribe window", __LINE__);
+
+    bool flag = true;
+    expect(!i3_window_fullscreen("{\"change\":\"focus\"}", &flag), "missing container does not write",
+           __LINE__);
+    expect(flag, "missing container leaves the flag", __LINE__);
+
+    const std::string on =
+        "{\"change\":\"fullscreen_mode\",\"container\":{\"fullscreen_mode\":1,\"name\":\"secret\","
+        "\"app_id\":\"browser\",\"output\":\"HDMI-1\",\"window_title\":\"secret\"}}";
+    expect(i3_window_fullscreen(on, &flag), "fullscreen change writes", __LINE__);
+    expect(flag, "fullscreen on", __LINE__);
+    expect(i3_window_fullscreen("{\"change\":\"fullscreen_mode\",\"container\":{\"fullscreen_mode\":0}}",
+                                &flag),
+           "leaving fullscreen writes", __LINE__);
+    expect(!flag, "fullscreen off", __LINE__);
+
+    expect(!i3_window_fullscreen(
+               "{\"change\":\"focus\",\"container\":{\"fullscreen_mode\":0,\"name\":\"secret\","
+               "\"output\":\"HDMI-1\"}}",
+               &flag),
+           "other change does not clear", __LINE__);
+    expect(!flag, "still off", __LINE__);
+    expect(i3_window_fullscreen("{\"change\":\"focus\",\"container\":{\"fullscreen_mode\":1}}", &flag),
+           "other change sets when fullscreen is on", __LINE__);
+    expect(flag, "now on", __LINE__);
+
+    I3Snapshot snapshot;
+    snapshot.seq = 4;
+    snapshot.available = true;
+    snapshot.mode = "default";
+    const std::string text = i3_json(snapshot);
+    expect(text.find("fullscreen") == std::string::npos, "snapshot has no fullscreen", __LINE__);
+    expect(text.find("secret") == std::string::npos, "snapshot has no window name", __LINE__);
+    expect(text.find("app_id") == std::string::npos, "snapshot has no app id", __LINE__);
+    expect(text.find("output") == std::string::npos, "snapshot has no output", __LINE__);
+}
+
 void check_row()
 {
     CivilTime civil;
@@ -370,6 +440,7 @@ void check_row()
     expect(i3_text.find("output") == std::string::npos, "no output key", __LINE__);
     expect(i3_text.find("rect") == std::string::npos, "no rect", __LINE__);
     expect(i3_text.find("title") == std::string::npos, "no title key", __LINE__);
+    expect(i3_text.find("fullscreen") == std::string::npos, "no fullscreen field", __LINE__);
 
     const BarRow row = build_bar_row(facts);
     expect_int(row.height, 32, "height stays 32", __LINE__);
@@ -482,6 +553,8 @@ int main()
     check_volume();
     check_commands();
     check_clicks();
+    check_press();
+    check_window();
     check_row();
     if (g_failures != 0) {
         std::fprintf(stderr, "upquick: row_test %d failed\n", g_failures);

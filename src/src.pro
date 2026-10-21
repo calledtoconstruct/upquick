@@ -28,7 +28,10 @@ SOURCES = \
     data/theme.cc \
     data/actions.cc \
     x11/atoms.cc \
-    x11/outputs.cc
+    x11/outputs.cc \
+    animate/geom.cc \
+    animate/motion.cc \
+    surface/surface.cc
 HEADERS = \
     lock.h \
     bar/strut.h \
@@ -51,4 +54,8 @@ HEADERS = \
     data/theme.h \
     data/actions.h \
     x11/atoms.h \
-    x11/outputs.h
+    x11/outputs.h \
+    animate/ease.h \
+    animate/geom.h \
+    animate/motion.h \
+    surface/surface.h
