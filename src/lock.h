@@ -1,0 +1,26 @@
+#pragma once
+
+#include <string>
+
+// Early PRs lock this path with flock -w 2. Not the polybar launch lock.
+std::string upquick_lock_path(const char *xdg_runtime_dir,
+                              bool runtime_dir_exists,
+                              unsigned uid);
+
+// LOCK_EX with a millisecond cap. The process call uses 2000.
+bool upquick_lock_fd(int fd, int timeout_ms);
+
+// Holds the lock until destruction. A failed acquire does not map a dock.
+class ProcessLock {
+public:
+    ProcessLock() = default;
+    ~ProcessLock();
+
+    ProcessLock(const ProcessLock &) = delete;
+    ProcessLock &operator=(const ProcessLock &) = delete;
+
+    bool acquire();
+
+private:
+    int fd_ = -1;
+};
