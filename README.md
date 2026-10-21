@@ -8,7 +8,7 @@ The design is [docs/design.md](docs/design.md). It was written from the closed r
 
 ## Base plugin pack
 
-`docs/design.md` includes the base pack. Five first-party cards draw snapshots: calendar, volume, local weather, a world clock, and a battery detail. The shell owns the weather request and the zone calculation. Plugin implementation stays ready while review issues, if any, are resolved.
+`docs/design.md` includes the base pack. Five first-party cards draw snapshots: calendar, volume, local weather, a world clock, and a battery detail. The shell owns the weather request and the zone calculation. Issues #18–#36 were the first adversarial pass. Their fixes are in `docs/design.md` commit `7145a61b`. Plugin implementation stays ready until a second pass finds nothing to change.
 
 | Issue | State | Work |
 | --- | --- | --- |
