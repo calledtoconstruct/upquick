@@ -8,6 +8,7 @@
 #include <QByteArray>
 #include <QColor>
 #include <QElapsedTimer>
+#include <QImage>
 #include <QWidget>
 
 #include <string>
@@ -47,6 +48,8 @@ public:
     void set_bar_window(xcb_window_t window);
     void set_theme(const std::string &background, const std::string &accent);
     void set_content_fill(const std::string &hex);
+    // replace is false when onDraw throws: the last frame stays, and the stripe is shown.
+    void set_cached_frame(QImage image, bool replace, bool urgent);
 
     // C++ stand-in for the plugin. No JavaScript. Does not run from a bar click.
     SurfaceGrant open_module(const std::string &module_id, double width, double height);
@@ -113,4 +116,6 @@ private:
     QColor background_{0x1e, 0x1e, 0x2e};
     QColor accent_{0x89, 0xb4, 0xfa};
     QColor fill_{0x31, 0x32, 0x44};
+    QImage frame_;
+    bool draw_urgent_ = false;
 };

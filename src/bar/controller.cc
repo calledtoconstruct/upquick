@@ -28,6 +28,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 
 #include <poll.h>
 #include <xcb/randr.h>
@@ -792,6 +793,11 @@ void DockController::load_realms()
                 *icon = theme_.icon_font_family.empty() ? std::string(kThemeIconFont) : theme_.icon_font_family;
             if (px != nullptr)
                 *px = theme_.font_size > 0 ? theme_.font_size : kThemeFontPx;
+        });
+        realm->bind_frame([this, slot](QImage image, bool replace, bool urgent) {
+            if (surface_ == nullptr || open_slot_ != slot)
+                return;
+            surface_->set_cached_frame(std::move(image), replace, urgent);
         });
         const JsStart status = realm->start(program.source, filename, std::move(assets));
         program.source.clear();

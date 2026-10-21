@@ -1,0 +1,5 @@
+{
+  "id": "calendar",
+  "slot": "date",
+  "entry": "main.js"
+}

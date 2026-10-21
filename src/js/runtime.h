@@ -2,6 +2,8 @@
 
 #include "data/actions.h"
 
+#include <QImage>
+
 #include <functional>
 #include <string>
 #include <vector>
@@ -47,6 +49,8 @@ public:
     void bind_close(std::function<void()> fn);
     void bind_schedule(std::function<void()> fn);
     void bind_fonts(std::function<void(std::string *ui, std::string *icon, int *px)> fn);
+    // replace stores the rasterized frame. urgent keeps the previous frame.
+    void bind_frame(std::function<void(QImage image, bool replace, bool urgent)> fn);
 
     JsStart start(const std::string &source, const std::string &filename, std::vector<JsAsset> assets);
 

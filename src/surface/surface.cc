@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
 namespace {
 
@@ -111,6 +112,14 @@ void UpQuickSurface::set_content_fill(const std::string &hex)
     fill_ = color_from(hex, fill_);
     if (widget_mapped_)
         update();
+}
+
+void UpQuickSurface::set_cached_frame(QImage image, bool replace, bool urgent)
+{
+    if (replace && !image.isNull())
+        frame_ = std::move(image);
+    draw_urgent_ = urgent;
+    update();
 }
 
 bool UpQuickSurface::popup_mapped() const
@@ -605,8 +614,21 @@ void UpQuickSurface::paintEvent(QPaintEvent *)
     if (content_w > 0 && height() > kPadPx) {
         painter.fillRect(QRect(kChromeLeft, kPadPx, content_w, kAccentPx), accent_);
     }
-    if (content_w > 0 && content_h > 0)
-        painter.fillRect(QRect(kChromeLeft, kChromeTop, content_w, content_h), fill_);
+    if (content_w > 0 && content_h > 0) {
+        const QRect content(kChromeLeft, kChromeTop, content_w, content_h);
+        painter.fillRect(content, fill_);
+        // Cached frame only. A tick does not enter JavaScript or rebuild the list.
+        painter.save();
+        painter.setClipRect(content);
+        if (!frame_.isNull())
+            painter.drawImage(content.topLeft(), frame_);
+        if (draw_urgent_) {
+            const QColor stripe(0xf3, 0x8b, 0xa8);
+            const int stripe_h = std::min(2, content.height());
+            painter.fillRect(QRect(content.x(), content.y(), content.width(), stripe_h), stripe);
+        }
+        painter.restore();
+    }
 }
 
 void UpQuickSurface::mousePressEvent(QMouseEvent *event)

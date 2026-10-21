@@ -6,6 +6,9 @@
 
 #include <QFont>
 #include <QFontMetrics>
+#include <QImage>
+#include <QPainter>
+#include <QPen>
 #include <QString>
 
 #include <algorithm>
@@ -263,6 +266,7 @@ struct JsRealm::State {
     std::function<void()> close_fn;
     std::function<void()> schedule_fn;
     std::function<void(std::string *, std::string *, int *)> fonts_fn;
+    std::function<void(QImage, bool, bool)> frame_fn;
 
     void release();
     void note_disabled();
@@ -279,6 +283,8 @@ struct JsRealm::State {
     void note_command();
     JSValue parse_snapshot(const std::string &json);
     void measure(const TextOpts &opts, const QString &text, double *width, double *height) const;
+    QFont text_font(const std::string &font_name, double size, bool size_set) const;
+    QImage rasterize(int width, int height) const;
     void arm_draw();
 };
 
@@ -1317,7 +1323,59 @@ JSValue JsRealm::State::parse_snapshot(const std::string &json)
     return value;
 }
 
-void JsRealm::State::measure(const TextOpts &opts, const QString &text, double *width, double *height) const
+namespace {
+
+QColor decoded_color(const std::string &color)
+{
+    if (!color_ok(color))
+        return {};
+    auto byte_at = [](const std::string &text, int offset) -> int {
+        auto nibble = [](unsigned char c) -> int {
+            if (c >= '0' && c <= '9')
+                return c - '0';
+            if (c >= 'a' && c <= 'f')
+                return c - 'a' + 10;
+            if (c >= 'A' && c <= 'F')
+                return c - 'A' + 10;
+            return -1;
+        };
+        const int hi = nibble(static_cast<unsigned char>(text[static_cast<std::size_t>(offset)]));
+        const int lo = nibble(static_cast<unsigned char>(text[static_cast<std::size_t>(offset + 1)]));
+        if (hi < 0 || lo < 0)
+            return -1;
+        return hi * 16 + lo;
+    };
+    const int red = byte_at(color, 1);
+    const int green = byte_at(color, 3);
+    const int blue = byte_at(color, 5);
+    const int alpha = color.size() == 9 ? byte_at(color, 7) : 255;
+    if (red < 0 || green < 0 || blue < 0 || alpha < 0)
+        return {};
+    return QColor(red, green, blue, alpha);
+}
+
+QImage image_from_asset(const JsAsset &asset)
+{
+    if (asset.width <= 0 || asset.height <= 0)
+        return {};
+    if (static_cast<std::size_t>(asset.width) > asset.rgba.size() / 4)
+        return {};
+    const std::size_t stride = static_cast<std::size_t>(asset.width) * 4;
+    if (stride == 0 || asset.rgba.size() / stride < static_cast<std::size_t>(asset.height))
+        return {};
+    QImage source(asset.width, asset.height, QImage::Format_RGBA8888);
+    if (source.isNull() || static_cast<std::size_t>(source.bytesPerLine()) < stride)
+        return {};
+    for (int row = 0; row < asset.height; ++row) {
+        std::memcpy(source.scanLine(row),
+                    asset.rgba.data() + static_cast<std::size_t>(row) * stride, stride);
+    }
+    return source;
+}
+
+} // namespace
+
+QFont JsRealm::State::text_font(const std::string &font_name, double size, bool size_set) const
 {
     std::string ui = kThemeFont;
     std::string icon = kThemeIconFont;
@@ -1330,15 +1388,148 @@ void JsRealm::State::measure(const TextOpts &opts, const QString &text, double *
         icon = kThemeIconFont;
     if (px <= 0)
         px = kThemeFontPx;
-    const std::string &family = opts.font == "icon" ? icon : ui;
+    const std::string &family = font_name == "icon" ? icon : ui;
     QFont font(QString::fromStdString(family));
-    const int pixels = opts.size_set ? static_cast<int>(std::lround(opts.size)) : px;
+    const int pixels = size_set ? static_cast<int>(std::lround(size)) : px;
     font.setPixelSize(pixels > 0 ? pixels : px);
+    return font;
+}
+
+void JsRealm::State::measure(const TextOpts &opts, const QString &text, double *width, double *height) const
+{
+    const QFont font = text_font(opts.font, opts.size, opts.size_set);
     const QFontMetrics metrics(font);
     if (width != nullptr)
         *width = metrics.horizontalAdvance(text);
     if (height != nullptr)
         *height = static_cast<double>(metrics.height());
+}
+
+QImage JsRealm::State::rasterize(int width, int height) const
+{
+    if (width <= 0 || height <= 0)
+        return {};
+    QImage image(width, height, QImage::Format_ARGB32_Premultiplied);
+    if (image.isNull())
+        return {};
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    if (!painter.isActive())
+        return {};
+    painter.setRenderHint(QPainter::Antialiasing, false);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+    painter.setClipping(true);
+    const QRectF bounds(0, 0, width, height);
+    std::vector<QRectF> clips;
+    clips.push_back(bounds);
+    const auto begin = [&]() -> bool {
+        if (clips.empty())
+            return false;
+        const QRectF clip = clips.back().intersected(bounds);
+        if (clip.isEmpty())
+            return false;
+        painter.setClipRect(clip);
+        return true;
+    };
+    for (const DrawOp &op : good) {
+        switch (op.kind) {
+        case DrawOpKind::Save: {
+            if (clips.empty())
+                break;
+            const QRectF saved = clips.back();
+            clips.push_back(saved);
+            break;
+        }
+        case DrawOpKind::Restore:
+            if (clips.size() > 1)
+                clips.pop_back();
+            break;
+        case DrawOpKind::Clip: {
+            if (clips.empty())
+                break;
+            const QRectF saved = clips.back();
+            const QRectF next = saved.intersected(QRectF(op.x, op.y, op.w, op.h).normalized()).intersected(bounds);
+            clips.push_back(next);
+            break;
+        }
+        case DrawOpKind::MeasureText:
+            break;
+        case DrawOpKind::Fill: {
+            const QColor color = decoded_color(op.color);
+            if (!color.isValid() || !begin())
+                break;
+            painter.fillRect(clips.back(), color);
+            break;
+        }
+        case DrawOpKind::FillRect: {
+            const QColor color = decoded_color(op.color);
+            const QRectF rect = QRectF(op.x, op.y, op.w, op.h).normalized();
+            if (!color.isValid() || rect.isEmpty() || !begin())
+                break;
+            painter.fillRect(rect, color);
+            break;
+        }
+        case DrawOpKind::StrokeRect: {
+            const QColor color = decoded_color(op.color);
+            const QRectF rect = QRectF(op.x, op.y, op.w, op.h).normalized();
+            if (!color.isValid() || rect.isEmpty() || !(op.line_width > 0.0) || !begin())
+                break;
+            QPen pen(color);
+            pen.setWidthF(op.line_width);
+            pen.setCosmetic(false);
+            pen.setCapStyle(Qt::FlatCap);
+            pen.setJoinStyle(Qt::MiterJoin);
+            painter.setPen(pen);
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRect(rect);
+            break;
+        }
+        case DrawOpKind::FillText: {
+            const QColor color = decoded_color(op.color);
+            if (!color.isValid() || !begin())
+                break;
+            const QString qtext = QString::fromStdString(op.text);
+            const bool size_set = op.size > 0.0;
+            const QFont font = text_font(op.font, op.size, size_set);
+            const QFontMetrics metrics(font);
+            const int advance = metrics.horizontalAdvance(qtext);
+            const int box_h = metrics.height();
+            double left = op.x;
+            if (op.align == "center")
+                left -= static_cast<double>(advance) / 2.0;
+            else if (op.align == "right")
+                left -= static_cast<double>(advance);
+            double top = op.y;
+            if (op.baseline == "middle")
+                top -= static_cast<double>(box_h) / 2.0;
+            else if (op.baseline == "bottom")
+                top -= static_cast<double>(box_h);
+            painter.setFont(font);
+            painter.setPen(color);
+            painter.drawText(QPointF(left, top + static_cast<double>(metrics.ascent())), qtext);
+            break;
+        }
+        case DrawOpKind::DrawImage: {
+            const JsAsset *found = nullptr;
+            for (const JsAsset &candidate : assets) {
+                if (candidate.name == op.asset) {
+                    found = &candidate;
+                    break;
+                }
+            }
+            if (found == nullptr || !begin())
+                break;
+            const QImage source = image_from_asset(*found);
+            const QRectF dest = QRectF(op.x, op.y, op.w, op.h).normalized();
+            if (source.isNull() || dest.isEmpty())
+                break;
+            painter.drawImage(dest, source);
+            break;
+        }
+        }
+    }
+    painter.end();
+    return image;
 }
 
 void JsRealm::State::arm_draw()
@@ -1655,6 +1846,12 @@ void JsRealm::bind_fonts(std::function<void(std::string *ui, std::string *icon, 
         state_->fonts_fn = std::move(fn);
 }
 
+void JsRealm::bind_frame(std::function<void(QImage image, bool replace, bool urgent)> fn)
+{
+    if (state_ != nullptr)
+        state_->frame_fn = std::move(fn);
+}
+
 JsStart JsRealm::start(const std::string &source, const std::string &filename, std::vector<JsAsset> assets)
 {
     if (state_ == nullptr)
@@ -1767,7 +1964,9 @@ void JsRealm::draw_card()
         JSValue fn = JS_GetPropertyStr(state_->ctx, state_->surface, "onDraw");
         bool failed = JS_IsException(ctx_obj) || JS_IsException(fn);
         bool drew = false;
+        bool invoked = false;
         if (!failed && JS_IsFunction(state_->ctx, fn)) {
+            invoked = true;
             JSValue args[1] = {ctx_obj};
             JSValue result = JS_Call(state_->ctx, fn, state_->surface, 1, args);
             failed = JS_IsException(result) || state_->interrupt_fired;
@@ -1789,6 +1988,13 @@ void JsRealm::draw_card()
             state_->good.swap(state_->current);
         else
             state_->current.clear();
+        if (drew) {
+            QImage image = state_->rasterize(width, height);
+            if (state_->frame_fn)
+                state_->frame_fn(std::move(image), true, false);
+        } else if (invoked && state_->frame_fn) {
+            state_->frame_fn(QImage(), false, true);
+        }
     }
 }
 
