@@ -2,19 +2,6 @@
 
 #include <pulse/pulseaudio.h>
 
-namespace {
-
-int clamp_percent(int percent)
-{
-    if (percent < 0)
-        return 0;
-    if (percent > 100)
-        return 100;
-    return percent;
-}
-
-} // namespace
-
 struct PulseVolume::Impl {
     pa_mainloop *loop = nullptr;
     pa_context *context = nullptr;
@@ -66,9 +53,8 @@ void sink_info(pa_context *, const pa_sink_info *info, int eol, void *userdata)
     impl->channels = channels > PA_CHANNELS_MAX ? PA_CHANNELS_MAX : channels;
     impl->have_sink = true;
     const pa_volume_t average = pa_cvolume_avg(&info->volume);
-    int percent = static_cast<int>((static_cast<std::uint64_t>(average) * 100) / PA_VOLUME_NORM);
     impl->sink.present = true;
-    impl->sink.percent = clamp_percent(percent);
+    impl->sink.percent = pa_to_percent(average);
     impl->sink.muted = info->mute != 0;
     impl->answered = true;
     ++impl->generation;
@@ -201,7 +187,7 @@ void PulseVolume::apply(const VolumeSink &sink)
         return;
     pa_cvolume volume;
     pa_cvolume_init(&volume);
-    const pa_volume_t amount = static_cast<pa_volume_t>(clamp_percent(sink.percent)) * PA_VOLUME_NORM / 100;
+    const pa_volume_t amount = static_cast<pa_volume_t>(percent_to_pa(sink.percent));
     pa_cvolume_set(&volume, impl_->channels, amount);
     drop_op(pa_context_set_sink_volume_by_index(impl_->context, impl_->index, &volume, nullptr, nullptr));
     drop_op(pa_context_set_sink_mute_by_index(impl_->context, impl_->index, sink.muted ? 1 : 0, nullptr,

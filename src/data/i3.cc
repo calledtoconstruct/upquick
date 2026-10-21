@@ -243,17 +243,23 @@ bool I3Client::send_all(const std::string &bytes)
 {
     if (fd_ < 0)
         return false;
+    constexpr int kMaxPolls = 4;
     std::size_t sent = 0;
+    int polls = 0;
     while (sent < bytes.size()) {
-        const ssize_t n = ::write(fd_, bytes.data() + sent, bytes.size() - sent);
+        const ssize_t n = ::send(fd_, bytes.data() + sent, bytes.size() - sent, MSG_NOSIGNAL);
         if (n < 0) {
             if (errno == EINTR)
                 continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                if (polls >= kMaxPolls)
+                    return false;
+                ++polls;
                 pollfd wait{};
                 wait.fd = fd_;
                 wait.events = POLLOUT;
-                if (poll(&wait, 1, 50) <= 0)
+                const int ready = poll(&wait, 1, 50);
+                if (ready <= 0 || (wait.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0)
                     return false;
                 continue;
             }

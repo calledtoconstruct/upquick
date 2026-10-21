@@ -18,6 +18,10 @@ struct VolumeSnapshot {
     bool muted = false;
 };
 
+// Pulse norm is 65536. Round so a percent survives a write and a read.
+unsigned percent_to_pa(int percent);
+int pa_to_percent(unsigned pa);
+
 void volume_change(VolumeSink *sink, int delta);
 void volume_toggle_mute(VolumeSink *sink);
 VolumeSnapshot volume_snapshot(const VolumeSink &sink, std::uint64_t seq);

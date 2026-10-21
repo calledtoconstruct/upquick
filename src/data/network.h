@@ -19,6 +19,9 @@ struct NetworkSnapshot {
     int signal = 0;
 };
 
+// Round quality / max_quality into 0..100. A non-positive max is 70.
+int wireless_signal_percent(int quality, int max_quality);
+
 NetworkSnapshot network_from_reading(const WirelessReading &reading, std::uint64_t seq);
 NetworkSnapshot read_network(std::uint64_t seq);
 std::string network_json(const NetworkSnapshot &snapshot);

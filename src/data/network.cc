@@ -3,9 +3,16 @@
 #include "bar/icons.h"
 #include "data/json.h"
 
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <string>
+
+#include <linux/wireless.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 namespace {
 
@@ -37,7 +44,73 @@ bool iface_up(const std::string &name)
     return state == "up";
 }
 
+static_assert(sizeof(iw_statistics) <= 65535u, "iw_statistics fits in iw_point.length");
+static_assert(sizeof(iw_range) <= 65535u, "iw_range fits in iw_point.length");
+
+int proc_link_quality(double link)
+{
+    if (!(link > 0.0))
+        return 0;
+    if (link > 255.0)
+        return 255;
+    return static_cast<int>(link);
+}
+
+bool set_iw_name(iwreq *req, const std::string &name)
+{
+    if (req == nullptr || name.empty() || name.size() >= static_cast<std::size_t>(IFNAMSIZ))
+        return false;
+    *req = {};
+    std::memcpy(req->ifr_ifrn.ifrn_name, name.data(), name.size());
+    return true;
+}
+
+// On success, quality is qual.qual and max_quality is max_qual.qual.
+// The name is only the ioctl argument.
+bool read_iw_quality(int fd, const std::string &name, int *quality, int *max_quality)
+{
+    if (fd < 0 || quality == nullptr || max_quality == nullptr)
+        return false;
+    iwreq req{};
+    if (!set_iw_name(&req, name))
+        return false;
+
+    iw_statistics stats{};
+    req.u.data.pointer = &stats;
+    req.u.data.length = static_cast<std::uint16_t>(sizeof stats);
+    req.u.data.flags = 0;
+    if (::ioctl(fd, SIOCGIWSTATS, &req) < 0)
+        return false;
+
+    iw_range range{};
+    if (!set_iw_name(&req, name))
+        return false;
+    req.u.data.pointer = &range;
+    req.u.data.length = static_cast<std::uint16_t>(sizeof range);
+    req.u.data.flags = 0;
+    if (::ioctl(fd, SIOCGIWRANGE, &req) < 0)
+        return false;
+
+    *quality = static_cast<int>(stats.qual.qual);
+    *max_quality = static_cast<int>(range.max_qual.qual);
+    return true;
+}
+
 } // namespace
+
+int wireless_signal_percent(int quality, int max_quality)
+{
+    if (max_quality <= 0)
+        max_quality = 70;
+    if (quality <= 0)
+        return 0;
+    const long long maxq = max_quality;
+    // Half up. Truncating 69/70 would publish 98 for a nearly full link.
+    const long long percent = (static_cast<long long>(quality) * 100 + maxq / 2) / maxq;
+    if (percent > 100)
+        return 100;
+    return static_cast<int>(percent);
+}
 
 NetworkSnapshot network_from_reading(const WirelessReading &reading, std::uint64_t seq)
 {
@@ -52,6 +125,7 @@ NetworkSnapshot network_from_reading(const WirelessReading &reading, std::uint64
 
 NetworkSnapshot read_network(std::uint64_t seq)
 {
+    const int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     std::ifstream in("/proc/net/wireless");
     WirelessReading chosen;
     bool have = false;
@@ -75,13 +149,20 @@ NetworkSnapshot read_network(std::uint64_t seq)
         (void)noise;
         if (count < 3)
             continue;
+        // Local only: operstate and the wireless ioctls. Not a snapshot field.
         const std::string iface = name;
         if (!name_ok(iface))
             continue;
         WirelessReading one;
         one.up = iface_up(iface);
         one.signal_known = true;
-        one.signal = clamp_signal(static_cast<int>(link));
+        int quality = proc_link_quality(link);
+        int max_quality = 70;
+        if (!read_iw_quality(fd, iface, &quality, &max_quality)) {
+            quality = proc_link_quality(link);
+            max_quality = 70;
+        }
+        one.signal = wireless_signal_percent(quality, max_quality);
         if (!have) {
             chosen = one;
             have = true;
@@ -96,6 +177,8 @@ NetworkSnapshot read_network(std::uint64_t seq)
         chosen.signal_known = false;
         chosen.signal = 0;
     }
+    if (fd >= 0)
+        ::close(fd);
     return network_from_reading(chosen, seq);
 }
 

@@ -18,6 +18,19 @@ int clamp_percent(int percent)
 
 } // namespace
 
+unsigned percent_to_pa(int percent)
+{
+    const int clamped = clamp_percent(percent);
+    return static_cast<unsigned>((clamped * 65536 + 50) / 100);
+}
+
+int pa_to_percent(unsigned pa)
+{
+    if (pa > 65536u)
+        pa = 65536u;
+    return static_cast<int>((pa * 100u + 32768u) / 65536u);
+}
+
 void volume_change(VolumeSink *sink, int delta)
 {
     if (sink == nullptr || !sink->present)
