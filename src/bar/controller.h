@@ -10,6 +10,7 @@ class UpQuickBar;
 class DockController : public QAbstractNativeEventFilter {
 public:
     explicit DockController(UpQuickBar *bar);
+    ~DockController() override;
 
     // Queries RandR and maps when a connected output is selected.
     // False only when there is no xcb connection. No output keeps running.
@@ -19,12 +20,15 @@ public:
 
 private:
     void apply();
+    void apply_pass();
 
     UpQuickBar *bar_ = nullptr;
     std::string pin_;
     bool have_output_ = false;
     bool saw_no_output_ = false;
     bool applying_ = false;
+    bool apply_again_ = false;
+    bool filter_installed_ = false;
     bool randr_selected_ = false;
     int randr_base_ = -1;
     std::string output_name_;

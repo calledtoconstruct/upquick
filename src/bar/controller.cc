@@ -6,7 +6,7 @@
 #include "x11/outputs.h"
 
 #include <QtGui/qguiapplication_platform.h>
-#include <QGuiApplication>
+#include <QApplication>
 
 #include <cerrno>
 #include <chrono>
@@ -142,6 +142,14 @@ DockController::DockController(UpQuickBar *bar)
 {
 }
 
+DockController::~DockController()
+{
+    if (!filter_installed_ || qApp == nullptr)
+        return;
+    qApp->removeNativeEventFilter(this);
+    filter_installed_ = false;
+}
+
 bool DockController::start()
 {
     pin_ = startup_pin();
@@ -150,16 +158,30 @@ bool DockController::start()
         std::fprintf(stderr, "upquick: no xcb connection\n");
         return false;
     }
+    if (!filter_installed_) {
+        qApp->installNativeEventFilter(this);
+        filter_installed_ = true;
+    }
     apply();
     return true;
 }
 
 void DockController::apply()
 {
-    if (applying_)
+    if (applying_) {
+        apply_again_ = true;
         return;
+    }
     applying_ = true;
+    do {
+        apply_again_ = false;
+        apply_pass();
+    } while (apply_again_);
+    applying_ = false;
+}
 
+void DockController::apply_pass()
+{
     auto *x11 = qApp->nativeInterface<QNativeInterface::QX11Application>();
     xcb_connection_t *connection = x11 == nullptr ? nullptr : x11->connection();
     const xcb_window_t root = connection == nullptr
@@ -186,22 +208,19 @@ void DockController::apply()
             saw_no_output_ = true;
         }
         have_output_ = false;
-        applying_ = false;
         return;
     }
 
     saw_no_output_ = false;
     if (have_output_ && bar_->is_mapped()
         && same_output(*selected, output_name_, x_, y_, width_, height_)) {
-        applying_ = false;
         return;
     }
 
     const bool was_mapped = bar_->is_mapped();
-    if (!bar_->place_on(selected->x, selected->y, selected->width)) {
-        applying_ = false;
+    if (!bar_->place_on(selected->x, selected->y, selected->width))
         return;
-    }
+
     have_output_ = true;
     output_name_ = selected->name;
     x_ = selected->x;
@@ -215,7 +234,6 @@ void DockController::apply()
                      selected->name.c_str(), selected->x, selected->y, selected->width,
                      kBarHeightPx, strut.top);
     }
-    applying_ = false;
 }
 
 bool DockController::nativeEventFilter(const QByteArray &eventType, void *message, qintptr *)
