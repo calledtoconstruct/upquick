@@ -21,10 +21,10 @@ The design is [docs/design.md](docs/design.md). It was written from the closed r
 | [#52](http://meriupol.local:8080/joseph/upquick/-/work_items/52) | done | onDraw ctx width and height |
 | [#53](http://meriupol.local:8080/joseph/upquick/-/work_items/53) | done | Forbidden roots collapse empty components |
 | [#54](http://meriupol.local:8080/joseph/upquick/-/work_items/54) | done | Action argv rejects /usr/bin/dash and -lc |
-| [#55](http://meriupol.local:8080/joseph/upquick/-/work_items/55) | review | Replay the draw list into a cached frame |
+| [#55](http://meriupol.local:8080/joseph/upquick/-/work_items/55) | done | Replay the draw list into a cached frame |
 | [#56](http://meriupol.local:8080/joseph/upquick/-/work_items/56) | done | Calendar card |
 | [#57](http://meriupol.local:8080/joseph/upquick/-/work_items/57) | done | Volume card |
-| [#58](http://meriupol.local:8080/joseph/upquick/-/work_items/58) | review | Nested onResize throw keeps the draw list |
+| [#58](http://meriupol.local:8080/joseph/upquick/-/work_items/58) | done | Nested onResize throw keeps the draw list |
 
 ## Closed research
 
