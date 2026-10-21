@@ -1,12 +1,23 @@
 # UpQuick
 
-UpQuick is the status bar for Up Linux. It replaces stock Arch polybar with a Qt program and one QuickJS runtime.
+UpQuick is the bar/shell for Up Linux. It opens X11 windows, animates them as they open and close, and hosts JavaScript plugins on drawing surfaces. A plugin asks the shell for a size and reads data sources the shell exposes. The shell owns the windows.
 
-The bar stays on X11 and i3, aimed at roughly 2010 and newer hardware. This repository is where that bar is researched and designed. The Up tree at `/home/joseph/code/up` (GitLab `joseph/up`) stays unchanged until a design says how to swap the bar in.
+Omarchy plugins and Quickshell are the conceptual model. UpQuick does not load that QML.
 
-## Issues for sub-agents
+The Up tree at `/home/joseph/code/up` stays unchanged until a design says how to swap polybar out.
 
-Work starts with the research issue. The design issue follows it.
+## Issues
 
-- Research: http://meriupol.local:8080/joseph/upquick/-/work_items/1
-- Design: http://meriupol.local:8080/joseph/upquick/-/work_items/2
+Workflow labels: `state::ready`, `state::doing`, `state::review`, `state::done`. An issue in `state::done` is closed.
+
+| Issue | Track |
+| --- | --- |
+| [#1](http://meriupol.local:8080/joseph/upquick/-/work_items/1) | X11 windows and open/close animation |
+| [#2](http://meriupol.local:8080/joseph/upquick/-/work_items/2) | Design. Starts after the research comments are in review |
+| [#3](http://meriupol.local:8080/joseph/upquick/-/work_items/3) | Survey of similar open source tools |
+| [#4](http://meriupol.local:8080/joseph/upquick/-/work_items/4) | Omarchy and Quickshell, translated to X11 and JavaScript |
+| [#5](http://meriupol.local:8080/joseph/upquick/-/work_items/5) | Security of plugins, sizing, and data sources |
+| [#6](http://meriupol.local:8080/joseph/upquick/-/work_items/6) | User interface concepts |
+| [#7](http://meriupol.local:8080/joseph/upquick/-/work_items/7) | Plugin contract: drawing, size requests, data sources |
+
+Research agents may open new issues when they find concrete gaps. Those issues start at `state::ready`.
