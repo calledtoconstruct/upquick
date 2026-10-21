@@ -1,0 +1,2023 @@
+#include "js/runtime.h"
+
+#include "data/theme.h"
+
+#include <quickjs.h>
+
+#include <QFont>
+#include <QFontMetrics>
+#include <QString>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+constexpr int kDrawLimit = 2048;
+constexpr int kClipLimit = 8;
+constexpr int kTextLimit = 1024;
+constexpr int kSubLimit = 64;
+constexpr auto kHookBudget = std::chrono::milliseconds(100);
+constexpr auto kCommandWindow = std::chrono::seconds(1);
+
+const char *kSources[] = {
+    "time", "battery", "cpu", "memory", "disk", "network", "volume", "i3", "theme", "weather", "zones",
+};
+
+enum class DrawOpKind {
+    Fill,
+    FillRect,
+    StrokeRect,
+    FillText,
+    MeasureText,
+    DrawImage,
+    Clip,
+    Save,
+    Restore,
+};
+
+struct DrawOp {
+    DrawOpKind kind = DrawOpKind::Fill;
+    double x = 0;
+    double y = 0;
+    double w = 0;
+    double h = 0;
+    double size = 0;
+    double line_width = 1;
+    std::string color;
+    std::string text;
+    std::string font;
+    std::string align;
+    std::string baseline;
+    std::string asset;
+};
+
+struct TextOpts {
+    std::string font = "ui";
+    double size = 0;
+    bool size_set = false;
+    std::string color;
+    bool color_set = false;
+    std::string align = "left";
+    std::string baseline = "top";
+};
+
+bool known_source(const std::string &name)
+{
+    for (const char *source : kSources) {
+        if (name == source)
+            return true;
+    }
+    return false;
+}
+
+bool command_token(const std::string &id)
+{
+    if (id.empty() || id.size() > 64)
+        return false;
+    for (unsigned char c : id) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
+bool hex_digit(unsigned char c)
+{
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+bool color_ok(const std::string &color)
+{
+    if (color.size() != 7 && color.size() != 9)
+        return false;
+    if (color[0] != '#')
+        return false;
+    for (std::size_t i = 1; i < color.size(); ++i) {
+        if (!hex_digit(static_cast<unsigned char>(color[i])))
+            return false;
+    }
+    return true;
+}
+
+void clear_exception(JSContext *ctx)
+{
+    if (ctx == nullptr || !JS_HasException(ctx))
+        return;
+    JSValue exc = JS_GetException(ctx);
+    JS_FreeValue(ctx, exc);
+}
+
+std::string exception_message(JSContext *ctx, JSValue exc)
+{
+    if (ctx == nullptr || JS_IsUndefined(exc) || JS_IsNull(exc) || JS_IsException(exc))
+        return {};
+    JSValue message = JS_UNDEFINED;
+    if (JS_IsObject(exc))
+        message = JS_GetPropertyStr(ctx, exc, "message");
+    const JSValue shown = JS_IsUndefined(message) ? exc : message;
+    const char *text = JS_ToCString(ctx, shown);
+    std::string out = text == nullptr ? std::string() : std::string(text);
+    if (text != nullptr)
+        JS_FreeCString(ctx, text);
+    if (!JS_IsUndefined(message))
+        JS_FreeValue(ctx, message);
+    if (out.size() > 200)
+        out.resize(200);
+    return out;
+}
+
+JSValue throw_named(JSContext *ctx, const char *name)
+{
+    JSValue error = JS_NewError(ctx);
+    if (JS_IsException(error))
+        return JS_EXCEPTION;
+    JS_DefinePropertyValueStr(ctx, error, "name", JS_NewString(ctx, name), JS_PROP_C_W_E);
+    JS_DefinePropertyValueStr(ctx, error, "message", JS_NewString(ctx, name), JS_PROP_C_W_E);
+    return JS_Throw(ctx, error);
+}
+
+int string_length(JSContext *ctx, JSValueConst value, int *out)
+{
+    JSValue length = JS_GetPropertyStr(ctx, value, "length");
+    if (JS_IsException(length))
+        return -1;
+    int32_t count = 0;
+    const int rc = JS_ToInt32(ctx, &count, length);
+    JS_FreeValue(ctx, length);
+    if (rc < 0 || out == nullptr)
+        return -1;
+    *out = static_cast<int>(count);
+    return 0;
+}
+
+bool define_value(JSContext *ctx, JSValueConst obj, const char *name, JSValue value, int flags)
+{
+    if (JS_DefinePropertyValueStr(ctx, obj, name, value, flags) < 0)
+        return false;
+    return true;
+}
+
+JSValue bare_object(JSContext *ctx)
+{
+    return JS_NewObject(ctx);
+}
+
+void freeze_value(JSContext *ctx, JSValueConst value, int depth)
+{
+    if (ctx == nullptr || depth > 16 || !JS_IsObject(value))
+        return;
+    if (JS_FreezeObject(ctx, value) < 0) {
+        clear_exception(ctx);
+        return;
+    }
+    JSPropertyEnum *tab = nullptr;
+    uint32_t len = 0;
+    if (JS_GetOwnPropertyNames(ctx, &tab, &len, value, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0) {
+        clear_exception(ctx);
+        return;
+    }
+    for (uint32_t i = 0; i < len; ++i) {
+        JSValue child = JS_GetProperty(ctx, value, tab[i].atom);
+        if (JS_IsException(child))
+            clear_exception(ctx);
+        else {
+            freeze_value(ctx, child, depth + 1);
+            JS_FreeValue(ctx, child);
+        }
+    }
+    JS_FreePropertyEnum(ctx, tab, len);
+}
+
+} // namespace
+
+struct JsRealm::State {
+    struct Sub {
+        bool live = false;
+        int generation = 0;
+        std::string source;
+        JSValue fn = JS_UNDEFINED;
+    };
+
+    enum class Phase { Idle, Creating, Open, Closing };
+
+    explicit State(JsRealm *owner_in)
+        : owner(owner_in)
+        , surface(JS_UNDEFINED)
+    {
+    }
+
+    ~State()
+    {
+        release();
+    }
+
+    JsRealm *owner = nullptr;
+    JSRuntime *rt = nullptr;
+    JSContext *ctx = nullptr;
+    bool alive = true;
+    bool free_pending = false;
+    bool interrupt_fired = false;
+    bool deadline_armed = false;
+    bool disable_notified = false;
+    bool in_draw = false;
+    bool close_deferred = false;
+    bool closed_before_open = false;
+    bool surface_up = false;
+    bool hidden = false;
+    bool have_grant = false;
+    bool window_close_sent = false;
+    bool draw_deferred = false;
+    bool schedule_posted = false;
+    int hook_depth = 0;
+    int commands_this_hook = 0;
+    int stack = 0;
+    int grant_w = 48;
+    int grant_h = 48;
+    int settled_w = 0;
+    int settled_h = 0;
+    int next_ticket = 1;
+    int inflight = 0;
+    std::string disable_reason;
+    std::string home;
+    std::chrono::steady_clock::time_point deadline{};
+    std::deque<std::chrono::steady_clock::time_point> command_stamps;
+    Phase phase = Phase::Idle;
+    JSValue surface = JS_UNDEFINED;
+    std::vector<Sub> subs;
+    std::vector<JsAsset> assets;
+    std::vector<DrawOp> current;
+    std::vector<DrawOp> good;
+    ActionRunner *actions = nullptr;
+    std::function<void(const std::string &)> internal_fn;
+    std::function<std::string(const std::string &)> snapshot_fn;
+    std::function<JsGrant(double, double, bool)> grant_fn;
+    std::function<void()> close_fn;
+    std::function<void()> schedule_fn;
+    std::function<void(std::string *, std::string *, int *)> fonts_fn;
+
+    void release();
+    void note_disabled();
+    bool take(const char *hook);
+    void perform_close();
+    bool boot();
+    bool seal();
+    bool install_host();
+    JsStart eval_plugin(const std::string &source, const std::string &filename);
+    void call_surface(const char *hook, int argc, JSValueConst *argv, bool own_hook);
+    void hide_card();
+    void destroy_card();
+    bool allow_command() const;
+    void note_command();
+    JSValue parse_snapshot(const std::string &json);
+    void measure(const TextOpts &opts, const QString &text, double *width, double *height) const;
+    void arm_draw();
+};
+
+namespace {
+
+JsRealm::State *state_of(JSContext *ctx)
+{
+    auto *realm = static_cast<JsRealm *>(JS_GetContextOpaque(ctx));
+    if (realm == nullptr)
+        return nullptr;
+    return realm->state_;
+}
+
+struct HookGuard {
+    JsRealm::State *state = nullptr;
+    bool entered = false;
+
+    HookGuard(JsRealm::State *owner, const char *name)
+        : state(owner)
+    {
+        (void)name;
+        if (state == nullptr || state->ctx == nullptr || !state->alive)
+            return;
+        if (state->hook_depth == 0) {
+            state->commands_this_hook = 0;
+            state->interrupt_fired = false;
+            state->deadline = std::chrono::steady_clock::now() + kHookBudget;
+            state->deadline_armed = true;
+        }
+        ++state->hook_depth;
+        entered = true;
+    }
+
+    ~HookGuard()
+    {
+        if (!entered || state == nullptr)
+            return;
+        --state->hook_depth;
+        if (state->hook_depth != 0)
+            return;
+        state->deadline_armed = false;
+        const bool dead = state->owner == nullptr || !state->owner->alive();
+        const bool need_close = state->close_deferred;
+        if (need_close)
+            state->close_deferred = false;
+        if (dead)
+            state->note_disabled();
+        else if (need_close)
+            state->perform_close();
+        if (state->free_pending && state->hook_depth == 0)
+            state->release();
+    }
+};
+
+extern "C" int interrupt_cb(JSRuntime *, void *opaque)
+{
+    auto *state = static_cast<JsRealm::State *>(opaque);
+    if (state == nullptr || !state->deadline_armed)
+        return 0;
+    if (std::chrono::steady_clock::now() >= state->deadline) {
+        state->interrupt_fired = true;
+        return 1;
+    }
+    return 0;
+}
+
+extern "C" JSModuleDef *module_loader(JSContext *ctx, const char *, void *)
+{
+    JS_ThrowTypeError(ctx, "import is not supported");
+    return nullptr;
+}
+
+extern "C" JSValue js_eval_blocked(JSContext *ctx, JSValueConst, int, JSValueConst *)
+{
+    return JS_ThrowTypeError(ctx, "eval is not supported");
+}
+
+bool put_thrower(JSContext *ctx, JSValueConst obj, const char *name, JSValueConst thrower)
+{
+    if (!JS_IsObject(obj))
+        return false;
+    return define_value(ctx, obj, name, JS_DupValue(ctx, thrower), JS_PROP_THROW);
+}
+
+bool replace_if_function(JSContext *ctx, JSValueConst obj, const char *name, JSValueConst thrower)
+{
+    JSValue current = JS_GetPropertyStr(ctx, obj, name);
+    if (JS_IsException(current))
+        return false;
+    const bool is_fn = JS_IsFunction(ctx, current);
+    JS_FreeValue(ctx, current);
+    if (!is_fn)
+        return true;
+    return put_thrower(ctx, obj, name, thrower);
+}
+
+bool seal_constructor(JSContext *ctx, JSValueConst instance, JSValueConst base)
+{
+    JSValue ctor = JS_GetPropertyStr(ctx, instance, "constructor");
+    if (JS_IsException(ctor) || !JS_IsObject(ctor)) {
+        if (!JS_IsException(ctor))
+            JS_FreeValue(ctx, ctor);
+        return false;
+    }
+    JSValue proto = JS_GetPrototype(ctx, ctor);
+    if (JS_IsException(proto)) {
+        JS_FreeValue(ctx, ctor);
+        return false;
+    }
+    if (JS_IsObject(proto)) {
+        JSValue proto_ctor = JS_GetPropertyStr(ctx, proto, "constructor");
+        if (JS_IsException(proto_ctor)) {
+            JS_FreeValue(ctx, proto);
+            JS_FreeValue(ctx, ctor);
+            return false;
+        }
+        if (JS_IsObject(proto_ctor) && !JS_IsStrictEqual(ctx, proto_ctor, ctor)) {
+            if (!put_thrower(ctx, proto, "constructor", base)) {
+                JS_FreeValue(ctx, proto_ctor);
+                JS_FreeValue(ctx, proto);
+                JS_FreeValue(ctx, ctor);
+                return false;
+            }
+        }
+        JS_FreeValue(ctx, proto_ctor);
+    }
+    JS_FreeValue(ctx, proto);
+
+    JSValue thrower = JS_NewCFunction(ctx, js_eval_blocked, "constructor", 1);
+    if (JS_IsException(thrower)) {
+        JS_FreeValue(ctx, ctor);
+        return false;
+    }
+    bool ok = JS_SetPrototype(ctx, thrower, base) >= 0;
+    JSValue inst_proto = JS_GetPropertyStr(ctx, ctor, "prototype");
+    if (ok && (JS_IsException(inst_proto) || !JS_IsObject(inst_proto)))
+        ok = false;
+    if (ok)
+        ok = put_thrower(ctx, inst_proto, "constructor", thrower);
+    JSValue chain = JS_GetPrototype(ctx, instance);
+    if (ok && JS_IsObject(chain) && !JS_IsStrictEqual(ctx, chain, inst_proto))
+        ok = put_thrower(ctx, chain, "constructor", thrower);
+    if (!JS_IsException(chain))
+        JS_FreeValue(ctx, chain);
+    if (ok)
+        ok = JS_SetPrototype(ctx, ctor, base) >= 0;
+    if (!JS_IsException(inst_proto))
+        JS_FreeValue(ctx, inst_proto);
+    JS_FreeValue(ctx, thrower);
+    JS_FreeValue(ctx, ctor);
+    return ok;
+}
+
+bool probe_constructor(JSContext *ctx, const char *source, JSValueConst base, bool required)
+{
+    JSValue value = JS_Eval(ctx, source, std::strlen(source), "<probe>",
+                            JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT);
+    if (JS_IsException(value)) {
+        clear_exception(ctx);
+        return !required;
+    }
+    const bool ok = JS_IsObject(value) && seal_constructor(ctx, value, base);
+    JS_FreeValue(ctx, value);
+    return ok;
+}
+
+extern "C" JSValue js_data_get(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
+{
+    JsRealm::State *state = state_of(ctx);
+    if (state == nullptr || !state->alive)
+        return throw_named(ctx, "UnknownSource");
+    if (argc < 1 || !JS_IsString(argv[0]))
+        return throw_named(ctx, "UnknownSource");
+    const char *text = JS_ToCString(ctx, argv[0]);
+    if (text == nullptr)
+        return JS_EXCEPTION;
+    const std::string name(text);
+    JS_FreeCString(ctx, text);
+    if (!known_source(name))
+        return throw_named(ctx, "UnknownSource");
+    std::string json;
+    if (state->snapshot_fn)
+        json = state->snapshot_fn(name);
+    if (json.empty())
+        return throw_named(ctx, "UnknownSource");
+    return state->parse_snapshot(json);
+}
+
+extern "C" JSValue js_unsubscribe(JSContext *ctx, JSValueConst, int, JSValueConst *, int magic)
+{
+    JsRealm::State *state = state_of(ctx);
+    if (state == nullptr)
+        return JS_UNDEFINED;
+    const int index = magic & 255;
+    const int generation = magic >> 8;
+    if (index < 0 || static_cast<std::size_t>(index) >= state->subs.size())
+        return JS_UNDEFINED;
+    JsRealm::State::Sub &sub = state->subs[static_cast<std::size_t>(index)];
+    if (!sub.live || sub.generation != generation)
+        return JS_UNDEFINED;
+    sub.live = false;
+    JS_FreeValue(ctx, sub.fn);
+    sub.fn = JS_UNDEFINED;
+    return JS_UNDEFINED;
+}
+
+extern "C" JSValue js_data_subscribe(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
+{
+    JsRealm::State *state = state_of(ctx);
+    if (state == nullptr || !state->alive)
+        return throw_named(ctx, "UnknownSource");
+    if (argc < 2 || !JS_IsString(argv[0]) || !JS_IsFunction(ctx, argv[1]))
+        return JS_ThrowTypeError(ctx, "subscribe");
+    const char *text = JS_ToCString(ctx, argv[0]);
+    if (text == nullptr)
+        return JS_EXCEPTION;
+    const std::string name(text);
+    JS_FreeCString(ctx, text);
+    if (!known_source(name))
+        return throw_named(ctx, "UnknownSource");
+    int index = -1;
+    for (std::size_t i = 0; i < state->subs.size(); ++i) {
+        if (!state->subs[i].live) {
+            index = static_cast<int>(i);
+            break;
+        }
+    }
+    if (index < 0) {
+        if (state->subs.size() >= static_cast<std::size_t>(kSubLimit))
+            return JS_ThrowRangeError(ctx, "subscribe");
+        index = static_cast<int>(state->subs.size());
+        state->subs.emplace_back();
+    }
+    JsRealm::State::Sub &sub = state->subs[static_cast<std::size_t>(index)];
+    if (sub.live)
+        JS_FreeValue(ctx, sub.fn);
+    sub.live = true;
+    sub.source = name;
+    sub.fn = JS_DupValue(ctx, argv[1]);
+    ++sub.generation;
+    if (sub.generation <= 0 || sub.generation > 0x7fffff)
+        sub.generation = 1;
+    const int magic = index + (sub.generation << 8);
+    JSValue unsub = JS_NewCFunctionMagic(ctx, js_unsubscribe, "unsubscribe", 0, JS_CFUNC_generic_magic, magic);
+    if (JS_IsException(unsub)) {
+        sub.live = false;
+        JS_FreeValue(ctx, sub.fn);
+        sub.fn = JS_UNDEFINED;
+        return JS_EXCEPTION;
+    }
+    return unsub;
+}
+
+bool read_opts(JSContext *ctx, int argc, JSValueConst *argv, int opts_index, TextOpts *opts)
+{
+    if (opts == nullptr)
+        return false;
+    if (argc <= opts_index || JS_IsUndefined(argv[opts_index]) || JS_IsNull(argv[opts_index]))
+        return true;
+    if (!JS_IsObject(argv[opts_index])) {
+        JS_ThrowTypeError(ctx, "measureText");
+        return false;
+    }
+    JSValue font = JS_GetPropertyStr(ctx, argv[opts_index], "font");
+    if (JS_IsException(font))
+        return false;
+    if (!JS_IsUndefined(font) && !JS_IsNull(font)) {
+        if (!JS_IsString(font)) {
+            JS_FreeValue(ctx, font);
+            JS_ThrowTypeError(ctx, "font");
+            return false;
+        }
+        const char *text = JS_ToCString(ctx, font);
+        JS_FreeValue(ctx, font);
+        if (text == nullptr)
+            return false;
+        opts->font = text;
+        JS_FreeCString(ctx, text);
+        if (opts->font != "ui" && opts->font != "icon") {
+            JS_ThrowTypeError(ctx, "font");
+            return false;
+        }
+    } else {
+        JS_FreeValue(ctx, font);
+    }
+    JSValue size = JS_GetPropertyStr(ctx, argv[opts_index], "size");
+    if (JS_IsException(size))
+        return false;
+    if (!JS_IsUndefined(size) && !JS_IsNull(size)) {
+        double number = 0;
+        if (JS_ToFloat64(ctx, &number, size) < 0) {
+            JS_FreeValue(ctx, size);
+            return false;
+        }
+        JS_FreeValue(ctx, size);
+        if (!std::isfinite(number) || number <= 0.0) {
+            JS_ThrowRangeError(ctx, "size");
+            return false;
+        }
+        opts->size = number;
+        opts->size_set = true;
+    } else {
+        JS_FreeValue(ctx, size);
+    }
+    JSValue color = JS_GetPropertyStr(ctx, argv[opts_index], "color");
+    if (JS_IsException(color))
+        return false;
+    if (!JS_IsUndefined(color) && !JS_IsNull(color)) {
+        const char *text = JS_ToCString(ctx, color);
+        JS_FreeValue(ctx, color);
+        if (text == nullptr)
+            return false;
+        opts->color = text;
+        JS_FreeCString(ctx, text);
+        opts->color_set = true;
+        if (!color_ok(opts->color)) {
+            JS_ThrowRangeError(ctx, "color");
+            return false;
+        }
+    } else {
+        JS_FreeValue(ctx, color);
+    }
+    JSValue align = JS_GetPropertyStr(ctx, argv[opts_index], "align");
+    if (JS_IsException(align))
+        return false;
+    if (!JS_IsUndefined(align) && !JS_IsNull(align)) {
+        const char *text = JS_ToCString(ctx, align);
+        JS_FreeValue(ctx, align);
+        if (text == nullptr)
+            return false;
+        opts->align = text;
+        JS_FreeCString(ctx, text);
+        if (opts->align != "left" && opts->align != "center" && opts->align != "right") {
+            JS_ThrowTypeError(ctx, "align");
+            return false;
+        }
+    } else {
+        JS_FreeValue(ctx, align);
+    }
+    JSValue baseline = JS_GetPropertyStr(ctx, argv[opts_index], "baseline");
+    if (JS_IsException(baseline))
+        return false;
+    if (!JS_IsUndefined(baseline) && !JS_IsNull(baseline)) {
+        const char *text = JS_ToCString(ctx, baseline);
+        JS_FreeValue(ctx, baseline);
+        if (text == nullptr)
+            return false;
+        opts->baseline = text;
+        JS_FreeCString(ctx, text);
+        if (opts->baseline != "top" && opts->baseline != "middle" && opts->baseline != "bottom") {
+            JS_ThrowTypeError(ctx, "baseline");
+            return false;
+        }
+    } else {
+        JS_FreeValue(ctx, baseline);
+    }
+    return true;
+}
+
+bool read_text(JSContext *ctx, JSValueConst value, std::string *out)
+{
+    if (!JS_IsString(value) || out == nullptr) {
+        JS_ThrowTypeError(ctx, "text");
+        return false;
+    }
+    int length = 0;
+    if (string_length(ctx, value, &length) < 0)
+        return false;
+    if (length > kTextLimit) {
+        JS_ThrowRangeError(ctx, "text");
+        return false;
+    }
+    const char *text = JS_ToCString(ctx, value);
+    if (text == nullptr)
+        return false;
+    *out = text;
+    JS_FreeCString(ctx, text);
+    return true;
+}
+
+JSValue text_metrics(JSContext *ctx, double width, double height)
+{
+    JSValue obj = bare_object(ctx);
+    if (JS_IsException(obj))
+        return JS_EXCEPTION;
+    if (!define_value(ctx, obj, "width", JS_NewFloat64(ctx, width), JS_PROP_C_W_E)
+        || !define_value(ctx, obj, "height", JS_NewFloat64(ctx, height), JS_PROP_C_W_E)) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+    return obj;
+}
+
+extern "C" JSValue js_shell_measure(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
+{
+    JsRealm::State *state = state_of(ctx);
+    if (state == nullptr || !state->alive)
+        return JS_ThrowTypeError(ctx, "measureText");
+    if (argc < 1) {
+        JS_ThrowTypeError(ctx, "measureText");
+        return JS_EXCEPTION;
+    }
+    std::string text;
+    if (!read_text(ctx, argv[0], &text))
+        return JS_EXCEPTION;
+    TextOpts opts;
+    if (!read_opts(ctx, argc, argv, 1, &opts))
+        return JS_EXCEPTION;
+    double width = 0;
+    double height = 0;
+    state->measure(opts, QString::fromStdString(text), &width, &height);
+    return text_metrics(ctx, width, height);
+}
+
+extern "C" JSValue js_shell_invoke(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
+{
+    JsRealm::State *state = state_of(ctx);
+    if (state == nullptr || !state->alive)
+        return throw_named(ctx, "UnknownCommand");
+    if (argc > 1)
+        return throw_named(ctx, "CommandArgs");
+    if (argc < 1 || !JS_IsString(argv[0]))
+        return throw_named(ctx, "UnknownCommand");
+    const char *text = JS_ToCString(ctx, argv[0]);
+    if (text == nullptr)
+        return JS_EXCEPTION;
+    const std::string id(text);
+    JS_FreeCString(ctx, text);
+    if (!command_token(id) || state->actions == nullptr)
+        return throw_named(ctx, "UnknownCommand");
+    const CommandKind kind = state->actions->classify(id, state->home);
+    if (kind == CommandKind::Unknown)
+        return throw_named(ctx, "UnknownCommand");
+    if (kind == CommandKind::Unbound)
+        return throw_named(ctx, "CommandUnbound");
+    if (!state->allow_command())
+        return throw_named(ctx, "CommandRate");
+    bool ok = false;
+    if (kind == CommandKind::Internal) {
+        if (state->internal_fn) {
+            state->note_command();
+            state->internal_fn(id);
+            ok = true;
+        }
+    } else if (state->actions->run(id, state->home)) {
+        state->note_command();
+        ok = true;
+    }
+    JSValue obj = bare_object(ctx);
+    if (JS_IsException(obj))
+        return JS_EXCEPTION;
+    if (!define_value(ctx, obj, "ok", JS_NewBool(ctx, ok), JS_PROP_C_W_E)) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+    return obj;
+}
+
+bool surface_closed(const JsRealm::State *state)
+{
+    return state == nullptr || !state->surface_up || state->hidden
+        || state->phase == JsRealm::State::Phase::Closing || state->phase == JsRealm::State::Phase::Idle
+        || !state->alive;
+}
+
+bool numbers(JSContext *ctx, int argc, JSValueConst *argv, int count, double *out)
+{
+    if (argc < count || out == nullptr) {
+        JS_ThrowTypeError(ctx, "draw");
+        return false;
+    }
+    for (int i = 0; i < count; ++i) {
+        if (JS_ToFloat64(ctx, &out[i], argv[i]) < 0)
+            return false;
+        if (!std::isfinite(out[i])) {
+            JS_ThrowRangeError(ctx, "draw");
+            return false;
+        }
+    }
+    return true;
+}
+
+bool require_draw(JSContext *ctx, const JsRealm::State *state)
+{
+    if (state == nullptr || !state->in_draw) {
+        JS_ThrowTypeError(ctx, "draw");
+        return false;
+    }
+    return true;
+}
+
+bool push_draw(JSContext *ctx, JsRealm::State *state, const DrawOp &op, bool pushes_stack, bool pops_stack)
+{
+    if (state == nullptr || !state->in_draw) {
+        JS_ThrowTypeError(ctx, "draw");
+        return false;
+    }
+    if (static_cast<int>(state->current.size()) >= kDrawLimit) {
+        throw_named(ctx, "DrawLimit");
+        return false;
+    }
+    if (pushes_stack && state->stack >= kClipLimit) {
+        throw_named(ctx, "ClipOverflow");
+        return false;
+    }
+    if (pops_stack && state->stack <= 0)
+        return true;
+    state->current.push_back(op);
+    if (pushes_stack)
+        ++state->stack;
+    if (pops_stack)
+        --state->stack;
+    return true;
+}
+
+extern "C" JSValue js_ctx_fill(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
+{
+    JsRealm::State *state = state_of(ctx);
+    if (!require_draw(ctx, state))
+        return JS_EXCEPTION;
+    if (argc < 1 || !JS_IsString(argv[0])) {
+        JS_ThrowTypeError(ctx, "fill");
+        return JS_EXCEPTION;
+    }
+    const char *text = JS_ToCString(ctx, argv[0]);
+    if (text == nullptr)
+        return JS_EXCEPTION;
+    const std::string color(text);
+    JS_FreeCString(ctx, text);
+    if (!color_ok(color))
+        return JS_ThrowRangeError(ctx, "color");
+    DrawOp op;
+    op.kind = DrawOpKind::Fill;
+    op.color = color;
+    if (!push_draw(ctx, state, op, false, false))
+        return JS_EXCEPTION;
+    return JS_UNDEFINED;
+}
+
+extern "C" JSValue js_ctx_fill_rect(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
+{
+    JsRealm::State *state = state_of(ctx);
+    if (!require_draw(ctx, state))
+        return JS_EXCEPTION;
+    double box[4];
+    if (!numbers(ctx, argc, argv, 4, box))
+        return JS_EXCEPTION;
+    if (argc < 5 || !JS_IsString(argv[4])) {
+        JS_ThrowTypeError(ctx, "fillRect");
+        return JS_EXCEPTION;
+    }
+    const char *text = JS_ToCString(ctx, argv[4]);
+    if (text == nullptr)
+        return JS_EXCEPTION;
+    const std::string color(text);
+    JS_FreeCString(ctx, text);
+    if (!color_ok(color))
+        return JS_ThrowRangeError(ctx, "color");
+    DrawOp op;
+    op.kind = DrawOpKind::FillRect;
+    op.x = box[0];
+    op.y = box[1];
+    op.w = box[2];
+    op.h = box[3];
+    op.color = color;
+    if (!push_draw(ctx, state, op, false, false))
+        return JS_EXCEPTION;
+    return JS_UNDEFINED;
+}
+
+extern "C" JSValue js_ctx_stroke_rect(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
+{
+    JsRealm::State *state = state_of(ctx);
+    if (!require_draw(ctx, state))
+        return JS_EXCEPTION;
+    double box[4];
+    if (!numbers(ctx, argc, argv, 4, box))
+        return JS_EXCEPTION;
+    if (argc < 5 || !JS_IsString(argv[4])) {
+        JS_ThrowTypeError(ctx, "strokeRect");
+        return JS_EXCEPTION;
+    }
+    const char *text = JS_ToCString(ctx, argv[4]);
+    if (text == nullptr)
+        return JS_EXCEPTION;
+    const std::string color(text);
+    JS_FreeCString(ctx, text);
+    if (!color_ok(color))
+        return JS_ThrowRangeError(ctx, "color");
+    double line = 1;
+    if (argc >= 6 && !JS_IsUndefined(argv[5])) {
+        if (JS_ToFloat64(ctx, &line, argv[5]) < 0)
+            return JS_EXCEPTION;
+        if (!std::isfinite(line) || line <= 0.0)
+            return JS_ThrowRangeError(ctx, "lineWidth");
+    }
+    DrawOp op;
+    op.kind = DrawOpKind::StrokeRect;
+    op.x = box[0];
+    op.y = box[1];
+    op.w = box[2];
+    op.h = box[3];
+    op.color = color;
+    op.line_width = line;
+    if (!push_draw(ctx, state, op, false, false))
+        return JS_EXCEPTION;
+    return JS_UNDEFINED;
+}
+
+extern "C" JSValue js_ctx_fill_text(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
+{
+    JsRealm::State *state = state_of(ctx);
+    if (!require_draw(ctx, state))
+        return JS_EXCEPTION;
+    std::string text;
+    if (argc < 3 || !read_text(ctx, argv[0], &text))
+        return JS_EXCEPTION;
+    double at[2];
+    if (JS_ToFloat64(ctx, &at[0], argv[1]) < 0 || JS_ToFloat64(ctx, &at[1], argv[2]) < 0)
+        return JS_EXCEPTION;
+    if (!std::isfinite(at[0]) || !std::isfinite(at[1]))
+        return JS_ThrowRangeError(ctx, "draw");
+    TextOpts opts;
+    if (!read_opts(ctx, argc, argv, 3, &opts))
+        return JS_EXCEPTION;
+    DrawOp op;
+    op.kind = DrawOpKind::FillText;
+    op.text = text;
+    op.x = at[0];
+    op.y = at[1];
+    op.font = opts.font;
+    op.size = opts.size_set ? opts.size : 0;
+    op.color = opts.color;
+    op.align = opts.align;
+    op.baseline = opts.baseline;
+    if (!push_draw(ctx, state, op, false, false))
+        return JS_EXCEPTION;
+    return JS_UNDEFINED;
+}
+
+extern "C" JSValue js_ctx_measure(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
+{
+    JsRealm::State *state = state_of(ctx);
+    if (!require_draw(ctx, state))
+        return JS_EXCEPTION;
+    std::string text;
+    if (argc < 1 || !read_text(ctx, argv[0], &text))
+        return JS_EXCEPTION;
+    TextOpts opts;
+    if (!read_opts(ctx, argc, argv, 1, &opts))
+        return JS_EXCEPTION;
+    DrawOp op;
+    op.kind = DrawOpKind::MeasureText;
+    op.text = text;
+    op.font = opts.font;
+    op.size = opts.size_set ? opts.size : 0;
+    if (!push_draw(ctx, state, op, false, false))
+        return JS_EXCEPTION;
+    double width = 0;
+    double height = 0;
+    if (state != nullptr)
+        state->measure(opts, QString::fromStdString(text), &width, &height);
+    return text_metrics(ctx, width, height);
+}
+
+extern "C" JSValue js_ctx_image(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
+{
+    JsRealm::State *state = state_of(ctx);
+    if (!require_draw(ctx, state))
+        return JS_EXCEPTION;
+    if (argc < 3 || !JS_IsString(argv[0])) {
+        JS_ThrowTypeError(ctx, "drawImage");
+        return JS_EXCEPTION;
+    }
+    const char *text = JS_ToCString(ctx, argv[0]);
+    if (text == nullptr)
+        return JS_EXCEPTION;
+    const std::string name(text);
+    JS_FreeCString(ctx, text);
+    const JsAsset *asset = nullptr;
+    for (const JsAsset &candidate : state->assets) {
+        if (candidate.name == name) {
+            asset = &candidate;
+            break;
+        }
+    }
+    if (asset == nullptr)
+        return throw_named(ctx, "AssetUnknown");
+    double at[2];
+    if (JS_ToFloat64(ctx, &at[0], argv[1]) < 0 || JS_ToFloat64(ctx, &at[1], argv[2]) < 0)
+        return JS_EXCEPTION;
+    double w = asset->width;
+    double h = asset->height;
+    if (argc >= 5 && !JS_IsUndefined(argv[3]) && !JS_IsUndefined(argv[4])) {
+        if (JS_ToFloat64(ctx, &w, argv[3]) < 0 || JS_ToFloat64(ctx, &h, argv[4]) < 0)
+            return JS_EXCEPTION;
+    } else if (argc >= 4 && !JS_IsUndefined(argv[3])) {
+        JS_ThrowTypeError(ctx, "drawImage");
+        return JS_EXCEPTION;
+    }
+    if (!std::isfinite(at[0]) || !std::isfinite(at[1]) || !std::isfinite(w) || !std::isfinite(h))
+        return JS_ThrowRangeError(ctx, "draw");
+    DrawOp op;
+    op.kind = DrawOpKind::DrawImage;
+    op.asset = name;
+    op.x = at[0];
+    op.y = at[1];
+    op.w = w;
+    op.h = h;
+    if (!push_draw(ctx, state, op, false, false))
+        return JS_EXCEPTION;
+    return JS_UNDEFINED;
+}
+
+extern "C" JSValue js_ctx_clip(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
+{
+    JsRealm::State *state = state_of(ctx);
+    if (!require_draw(ctx, state))
+        return JS_EXCEPTION;
+    double box[4];
+    if (!numbers(ctx, argc, argv, 4, box))
+        return JS_EXCEPTION;
+    DrawOp op;
+    op.kind = DrawOpKind::Clip;
+    op.x = box[0];
+    op.y = box[1];
+    op.w = box[2];
+    op.h = box[3];
+    if (!push_draw(ctx, state, op, true, false))
+        return JS_EXCEPTION;
+    return JS_UNDEFINED;
+}
+
+extern "C" JSValue js_ctx_save(JSContext *ctx, JSValueConst, int, JSValueConst *)
+{
+    JsRealm::State *state = state_of(ctx);
+    if (!require_draw(ctx, state))
+        return JS_EXCEPTION;
+    DrawOp op;
+    op.kind = DrawOpKind::Save;
+    if (!push_draw(ctx, state, op, true, false))
+        return JS_EXCEPTION;
+    return JS_UNDEFINED;
+}
+
+extern "C" JSValue js_ctx_restore(JSContext *ctx, JSValueConst, int, JSValueConst *)
+{
+    JsRealm::State *state = state_of(ctx);
+    if (state == nullptr || !state->in_draw) {
+        JS_ThrowTypeError(ctx, "draw");
+        return JS_EXCEPTION;
+    }
+    if (state->stack <= 0)
+        return JS_UNDEFINED;
+    DrawOp op;
+    op.kind = DrawOpKind::Restore;
+    if (!push_draw(ctx, state, op, false, true))
+        return JS_EXCEPTION;
+    return JS_UNDEFINED;
+}
+
+JSValue make_ctx(JSContext *ctx)
+{
+    JSValue obj = bare_object(ctx);
+    if (JS_IsException(obj))
+        return JS_EXCEPTION;
+    struct Binding {
+        const char *name;
+        JSCFunction *fn;
+        int length;
+    };
+    const Binding bindings[] = {
+        {"fill", js_ctx_fill, 1},
+        {"fillRect", js_ctx_fill_rect, 5},
+        {"strokeRect", js_ctx_stroke_rect, 5},
+        {"fillText", js_ctx_fill_text, 3},
+        {"measureText", js_ctx_measure, 1},
+        {"drawImage", js_ctx_image, 3},
+        {"clip", js_ctx_clip, 4},
+        {"save", js_ctx_save, 0},
+        {"restore", js_ctx_restore, 0},
+    };
+    for (const Binding &binding : bindings) {
+        JSValue fn = JS_NewCFunction(ctx, binding.fn, binding.name, binding.length);
+        if (JS_IsException(fn)) {
+            JS_FreeValue(ctx, obj);
+            return JS_EXCEPTION;
+        }
+        if (!define_value(ctx, obj, binding.name, fn, JS_PROP_THROW)) {
+            JS_FreeValue(ctx, obj);
+            return JS_EXCEPTION;
+        }
+    }
+    if (JS_PreventExtensions(ctx, obj) < 0) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+    return obj;
+}
+
+void emit_resize(JsRealm::State *state, const char *phase, int ticket, int width, int height)
+{
+    if (state == nullptr || state->ctx == nullptr || JS_IsUndefined(state->surface))
+        return;
+    JSValue event = bare_object(state->ctx);
+    if (JS_IsException(event)) {
+        clear_exception(state->ctx);
+        return;
+    }
+    define_value(state->ctx, event, "phase", JS_NewString(state->ctx, phase), JS_PROP_C_W_E);
+    define_value(state->ctx, event, "ticket", JS_NewInt32(state->ctx, ticket), JS_PROP_C_W_E);
+    define_value(state->ctx, event, "width", JS_NewInt32(state->ctx, width), JS_PROP_C_W_E);
+    define_value(state->ctx, event, "height", JS_NewInt32(state->ctx, height), JS_PROP_C_W_E);
+    JSValue args[1] = {event};
+    const bool own_hook = state->hook_depth == 0;
+    state->call_surface("onResize", 1, args, own_hook);
+    if (state->ctx != nullptr)
+        JS_FreeValue(state->ctx, event);
+}
+
+extern "C" JSValue js_request_size(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
+{
+    JsRealm::State *state = state_of(ctx);
+    if (state == nullptr || state->close_deferred || surface_closed(state)
+        || state->phase == JsRealm::State::Phase::Idle)
+        return throw_named(ctx, "SurfaceClosed");
+    if (state->phase != JsRealm::State::Phase::Creating && state->phase != JsRealm::State::Phase::Open)
+        return throw_named(ctx, "SurfaceClosed");
+    if (argc < 1 || !JS_IsObject(argv[0])) {
+        JS_ThrowTypeError(ctx, "requestSize");
+        return JS_EXCEPTION;
+    }
+    JSValue width_v = JS_GetPropertyStr(ctx, argv[0], "width");
+    JSValue height_v = JS_GetPropertyStr(ctx, argv[0], "height");
+    if (JS_IsException(width_v) || JS_IsException(height_v)) {
+        if (!JS_IsException(width_v))
+            JS_FreeValue(ctx, width_v);
+        if (!JS_IsException(height_v))
+            JS_FreeValue(ctx, height_v);
+        return JS_EXCEPTION;
+    }
+    double width = 0;
+    double height = 0;
+    const int width_rc = JS_ToFloat64(ctx, &width, width_v);
+    const int height_rc = JS_ToFloat64(ctx, &height, height_v);
+    JS_FreeValue(ctx, width_v);
+    JS_FreeValue(ctx, height_v);
+    if (width_rc < 0 || height_rc < 0)
+        return JS_EXCEPTION;
+    if (!std::isfinite(width) || !std::isfinite(height) || width < 0.0 || height < 0.0)
+        return JS_ThrowRangeError(ctx, "requestSize");
+    JsGrant grant;
+    const bool live = state->phase == JsRealm::State::Phase::Open;
+    if (state->grant_fn)
+        grant = state->grant_fn(width, height, live);
+    else
+        grant.closed = true;
+    if (grant.range)
+        return JS_ThrowRangeError(ctx, "requestSize");
+    if (grant.closed)
+        return throw_named(ctx, "SurfaceClosed");
+    const int previous = state->inflight;
+    const int previous_w = state->grant_w;
+    const int previous_h = state->grant_h;
+    state->inflight = state->next_ticket++;
+    state->grant_w = grant.width;
+    state->grant_h = grant.height;
+    state->have_grant = true;
+    if (previous != 0)
+        emit_resize(state, "superseded", previous, previous_w, previous_h);
+    if (!state->alive)
+        return JS_ThrowTypeError(ctx, "disabled");
+    JSValue obj = bare_object(ctx);
+    if (JS_IsException(obj))
+        return JS_EXCEPTION;
+    const int scale = grant.scale > 0 ? grant.scale : 1;
+    if (!define_value(ctx, obj, "ticket", JS_NewInt32(ctx, state->inflight), JS_PROP_C_W_E)
+        || !define_value(ctx, obj, "width", JS_NewInt32(ctx, grant.width), JS_PROP_C_W_E)
+        || !define_value(ctx, obj, "height", JS_NewInt32(ctx, grant.height), JS_PROP_C_W_E)
+        || !define_value(ctx, obj, "clamped", JS_NewBool(ctx, grant.clamped), JS_PROP_C_W_E)
+        || !define_value(ctx, obj, "scale", JS_NewInt32(ctx, scale), JS_PROP_C_W_E)
+        || !define_value(ctx, obj, "phase", JS_NewString(ctx, "granted"), JS_PROP_C_W_E)) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+    return obj;
+}
+
+extern "C" JSValue js_surface_close(JSContext *ctx, JSValueConst, int, JSValueConst *)
+{
+    JsRealm::State *state = state_of(ctx);
+    if (state == nullptr || !state->surface_up || state->hidden || !state->alive)
+        return JS_UNDEFINED;
+    state->close_deferred = true;
+    return JS_UNDEFINED;
+}
+
+extern "C" JSValue js_surface_invalidate(JSContext *ctx, JSValueConst, int, JSValueConst *)
+{
+    JsRealm::State *state = state_of(ctx);
+    if (state == nullptr || !state->alive || state->hidden || state->phase != JsRealm::State::Phase::Open)
+        return JS_UNDEFINED;
+    state->arm_draw();
+    return JS_UNDEFINED;
+}
+
+bool bind_fn(JSContext *ctx, JSValueConst obj, const char *name, JSCFunction *fn, int length)
+{
+    JSValue func = JS_NewCFunction(ctx, fn, name, length);
+    if (JS_IsException(func))
+        return false;
+    if (!define_value(ctx, obj, name, func, JS_PROP_THROW))
+        return false;
+    return true;
+}
+
+} // namespace
+
+void JsRealm::State::release()
+{
+    deadline_armed = false;
+    JSContext *context = ctx;
+    JSRuntime *runtime = rt;
+    if (runtime != nullptr)
+        JS_SetInterruptHandler(runtime, nullptr, nullptr);
+    ctx = nullptr;
+    if (context != nullptr) {
+        for (Sub &sub : subs) {
+            if (!JS_IsUndefined(sub.fn))
+                JS_FreeValue(context, sub.fn);
+            sub.fn = JS_UNDEFINED;
+            sub.live = false;
+        }
+        if (!JS_IsUndefined(surface))
+            JS_FreeValue(context, surface);
+        surface = JS_UNDEFINED;
+        clear_exception(context);
+        JS_FreeContext(context);
+    }
+    rt = nullptr;
+    if (runtime != nullptr)
+        JS_FreeRuntime(runtime);
+    surface_up = false;
+}
+
+void JsRealm::State::note_disabled()
+{
+    if (disable_notified)
+        return;
+    disable_notified = true;
+    if (close_fn)
+        close_fn();
+}
+
+bool JsRealm::State::take(const char *hook)
+{
+    JSValue exc = JS_UNDEFINED;
+    if (ctx != nullptr && JS_HasException(ctx))
+        exc = JS_GetException(ctx);
+    const bool uncatchable = !JS_IsUndefined(exc) && !JS_IsException(exc) && JS_IsUncatchableError(exc);
+    const std::string message = exception_message(ctx, exc);
+    if (!JS_IsUndefined(exc) && !JS_IsException(exc))
+        JS_FreeValue(ctx, exc);
+    current.clear();
+    std::string reason;
+    if (interrupt_fired)
+        reason = "interrupt";
+    else if (message.find("stack overflow") != std::string::npos)
+        reason = "stack";
+    else if (message.find("interrupted") != std::string::npos)
+        reason = "interrupt";
+    else if (uncatchable || message.find("out of memory") != std::string::npos)
+        reason = "memory";
+    if (!reason.empty()) {
+        alive = false;
+        disable_reason = reason;
+        free_pending = true;
+        std::fprintf(stderr, "upquick: %s disabled: %s\n", owner == nullptr ? "" : owner->id().c_str(),
+                     reason.c_str());
+        return true;
+    }
+    std::fprintf(stderr, "upquick: %s %s: %s\n", owner == nullptr ? "" : owner->id().c_str(),
+                 hook == nullptr ? "hook" : hook, message.c_str());
+    return false;
+}
+
+void JsRealm::State::perform_close()
+{
+    const bool creating = phase == Phase::Creating;
+    if (creating)
+        closed_before_open = true;
+    hide_card();
+    if (creating || phase == Phase::Idle)
+        return;
+    if (!window_close_sent && close_fn) {
+        window_close_sent = true;
+        close_fn();
+    }
+}
+
+bool JsRealm::State::allow_command() const
+{
+    if (commands_this_hook >= 1)
+        return false;
+    const auto now = std::chrono::steady_clock::now();
+    int fresh = 0;
+    for (const auto stamp : command_stamps) {
+        if (now - stamp < kCommandWindow)
+            ++fresh;
+    }
+    return fresh < 4;
+}
+
+void JsRealm::State::note_command()
+{
+    ++commands_this_hook;
+    const auto now = std::chrono::steady_clock::now();
+    command_stamps.push_back(now);
+    while (!command_stamps.empty() && now - command_stamps.front() >= kCommandWindow)
+        command_stamps.pop_front();
+}
+
+JSValue JsRealm::State::parse_snapshot(const std::string &json)
+{
+    if (ctx == nullptr)
+        return JS_EXCEPTION;
+    JSValue value = JS_ParseJSON(ctx, json.c_str(), json.size(), "<snapshot>");
+    if (JS_IsException(value))
+        return JS_EXCEPTION;
+    freeze_value(ctx, value, 0);
+    return value;
+}
+
+void JsRealm::State::measure(const TextOpts &opts, const QString &text, double *width, double *height) const
+{
+    std::string ui = kThemeFont;
+    std::string icon = kThemeIconFont;
+    int px = kThemeFontPx;
+    if (fonts_fn)
+        fonts_fn(&ui, &icon, &px);
+    if (ui.empty())
+        ui = kThemeFont;
+    if (icon.empty())
+        icon = kThemeIconFont;
+    if (px <= 0)
+        px = kThemeFontPx;
+    const std::string &family = opts.font == "icon" ? icon : ui;
+    QFont font(QString::fromStdString(family));
+    const int pixels = opts.size_set ? static_cast<int>(std::lround(opts.size)) : px;
+    font.setPixelSize(pixels > 0 ? pixels : px);
+    const QFontMetrics metrics(font);
+    if (width != nullptr)
+        *width = metrics.horizontalAdvance(text);
+    if (height != nullptr)
+        *height = static_cast<double>(metrics.height());
+}
+
+void JsRealm::State::arm_draw()
+{
+    draw_deferred = true;
+    if (schedule_posted || !schedule_fn)
+        return;
+    schedule_posted = true;
+    schedule_fn();
+}
+
+bool JsRealm::State::boot()
+{
+    rt = JS_NewRuntime();
+    if (rt == nullptr)
+        return false;
+    JS_SetMemoryLimit(rt, 4 * 1024 * 1024);
+    JS_SetMaxStackSize(rt, 256 * 1024);
+    JS_SetInterruptHandler(rt, interrupt_cb, this);
+    JS_SetModuleLoaderFunc(rt, nullptr, module_loader, this);
+    ctx = JS_NewContextRaw(rt);
+    if (ctx == nullptr)
+        return false;
+    JS_SetContextOpaque(ctx, owner);
+    if (JS_AddIntrinsicBaseObjects(ctx) != 0 || JS_AddIntrinsicJSON(ctx) != 0 || JS_AddIntrinsicEval(ctx) != 0)
+        return false;
+    return true;
+}
+
+bool JsRealm::State::seal()
+{
+    if (ctx == nullptr)
+        return false;
+    JSValue base = JS_NewCFunction(ctx, js_eval_blocked, "eval", 1);
+    if (JS_IsException(base))
+        return false;
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue function = JS_GetPropertyStr(ctx, global, "Function");
+    JSValue function_proto = JS_IsException(function) ? JS_EXCEPTION : JS_GetPropertyStr(ctx, function, "prototype");
+    bool ok = !JS_IsException(global) && !JS_IsException(function) && !JS_IsException(function_proto);
+    if (ok)
+        ok = put_thrower(ctx, global, "eval", base);
+    if (ok)
+        ok = put_thrower(ctx, function_proto, "constructor", base);
+    if (ok)
+        ok = put_thrower(ctx, global, "Function", base);
+    if (ok)
+        ok = replace_if_function(ctx, global, "GeneratorFunction", base);
+    if (ok)
+        ok = replace_if_function(ctx, global, "AsyncGeneratorFunction", base);
+    if (ok)
+        ok = probe_constructor(ctx, "(function*(){})", base, true);
+    if (ok)
+        ok = probe_constructor(ctx, "(async function*(){})", base, false);
+    JS_FreeValue(ctx, base);
+    if (!JS_IsException(function_proto))
+        JS_FreeValue(ctx, function_proto);
+    if (!JS_IsException(function))
+        JS_FreeValue(ctx, function);
+    JS_FreeValue(ctx, global);
+    if (!ok)
+        clear_exception(ctx);
+    return ok;
+}
+
+bool JsRealm::State::install_host()
+{
+    if (ctx == nullptr)
+        return false;
+    JSValue shell = bare_object(ctx);
+    JSValue data = bare_object(ctx);
+    if (JS_IsException(shell) || JS_IsException(data)) {
+        if (!JS_IsException(shell))
+            JS_FreeValue(ctx, shell);
+        if (!JS_IsException(data))
+            JS_FreeValue(ctx, data);
+        return false;
+    }
+    bool ok = bind_fn(ctx, data, "get", js_data_get, 1) && bind_fn(ctx, data, "subscribe", js_data_subscribe, 2);
+    if (ok && JS_PreventExtensions(ctx, data) < 0)
+        ok = false;
+    if (ok)
+        ok = bind_fn(ctx, shell, "measureText", js_shell_measure, 1)
+            && bind_fn(ctx, shell, "invoke", js_shell_invoke, 1);
+    if (ok)
+        ok = define_value(ctx, shell, "onSurface", JS_UNDEFINED, JS_PROP_WRITABLE | JS_PROP_THROW);
+    if (ok)
+        ok = define_value(ctx, shell, "data", data, JS_PROP_THROW);
+    else
+        JS_FreeValue(ctx, data);
+    if (ok && JS_PreventExtensions(ctx, shell) < 0)
+        ok = false;
+    JSValue global = JS_GetGlobalObject(ctx);
+    if (ok)
+        ok = define_value(ctx, global, "shell", shell, JS_PROP_THROW);
+    else
+        JS_FreeValue(ctx, shell);
+    JS_FreeValue(ctx, global);
+    if (!ok)
+        clear_exception(ctx);
+    return ok;
+}
+
+void JsRealm::State::call_surface(const char *hook, int argc, JSValueConst *argv, bool own_hook)
+{
+    if (ctx == nullptr || JS_IsUndefined(surface) || !alive)
+        return;
+    HookGuard guard(own_hook ? this : nullptr, hook);
+    JSValue fn = JS_GetPropertyStr(ctx, surface, hook == nullptr ? "" : hook);
+    if (JS_IsException(fn)) {
+        take(hook);
+        return;
+    }
+    if (!JS_IsFunction(ctx, fn)) {
+        JS_FreeValue(ctx, fn);
+        return;
+    }
+    JSValue result = JS_Call(ctx, fn, surface, argc, argv);
+    JS_FreeValue(ctx, fn);
+    if (JS_IsException(result) || interrupt_fired)
+        take(hook);
+    else
+        JS_FreeValue(ctx, result);
+}
+
+JsStart JsRealm::State::eval_plugin(const std::string &source, const std::string &filename)
+{
+    HookGuard guard(this, "load");
+    const char *name = filename.empty() ? "main.js" : filename.c_str();
+    JSValue result = JS_Eval(ctx, source.c_str(), source.size(), name, JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT);
+    if (JS_IsException(result) || interrupt_fired) {
+        const bool hard = take("load");
+        return hard ? JsStart::Disabled : JsStart::HookError;
+    }
+    JS_FreeValue(ctx, result);
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue load = JS_GetPropertyStr(ctx, global, "load");
+    JSValue shell = JS_GetPropertyStr(ctx, global, "shell");
+    JsStart status = JsStart::Ready;
+    if (JS_IsException(load) || JS_IsException(shell)) {
+        const bool hard = take("load");
+        status = hard ? JsStart::Disabled : JsStart::HookError;
+    } else if (JS_IsFunction(ctx, load)) {
+        JSValue args[1] = {shell};
+        JSValue called = JS_Call(ctx, load, JS_UNDEFINED, 1, args);
+        if (JS_IsException(called) || interrupt_fired) {
+            const bool hard = take("load");
+            status = hard ? JsStart::Disabled : JsStart::HookError;
+        } else {
+            JS_FreeValue(ctx, called);
+        }
+    }
+    if (!JS_IsException(load))
+        JS_FreeValue(ctx, load);
+    if (!JS_IsException(shell))
+        JS_FreeValue(ctx, shell);
+    JS_FreeValue(ctx, global);
+    return status;
+}
+
+bool make_surface(JsRealm::State *state)
+{
+    if (state == nullptr || state->ctx == nullptr)
+        return false;
+    JSValue obj = bare_object(state->ctx);
+    if (JS_IsException(obj))
+        return false;
+    bool ok = bind_fn(state->ctx, obj, "requestSize", js_request_size, 1)
+        && bind_fn(state->ctx, obj, "close", js_surface_close, 0)
+        && bind_fn(state->ctx, obj, "invalidate", js_surface_invalidate, 0);
+    const char *handlers[] = {"onShow", "onHide", "onDestroy", "onResize", "onDraw", "onPointer"};
+    for (const char *handler : handlers) {
+        if (!ok)
+            break;
+        ok = define_value(state->ctx, obj, handler, JS_UNDEFINED, JS_PROP_WRITABLE | JS_PROP_THROW);
+    }
+    if (ok) {
+        ok = define_value(state->ctx, obj, "width", JS_NewInt32(state->ctx, 0), JS_PROP_WRITABLE | JS_PROP_THROW)
+            && define_value(state->ctx, obj, "height", JS_NewInt32(state->ctx, 0), JS_PROP_WRITABLE | JS_PROP_THROW);
+    }
+    if (ok && JS_PreventExtensions(state->ctx, obj) < 0)
+        ok = false;
+    if (!ok) {
+        JS_FreeValue(state->ctx, obj);
+        clear_exception(state->ctx);
+        return false;
+    }
+    if (!JS_IsUndefined(state->surface))
+        JS_FreeValue(state->ctx, state->surface);
+    state->surface = obj;
+    return true;
+}
+
+void JsRealm::State::hide_card()
+{
+    if (!surface_up || hidden)
+        return;
+    hidden = true;
+    phase = Phase::Closing;
+    if (inflight != 0 && alive && ctx != nullptr) {
+        const int ticket = inflight;
+        const int width = grant_w;
+        const int height = grant_h;
+        inflight = 0;
+        emit_resize(this, "cancelled", ticket, width, height);
+    }
+    if (!alive || ctx == nullptr)
+        return;
+    call_surface("onHide", 0, nullptr, true);
+}
+
+void JsRealm::State::destroy_card()
+{
+    if (!surface_up && phase == Phase::Idle)
+        return;
+    hide_card();
+    if (alive && ctx != nullptr && surface_up)
+        call_surface("onDestroy", 0, nullptr, true);
+    if (ctx != nullptr && !JS_IsUndefined(surface)) {
+        JS_FreeValue(ctx, surface);
+        surface = JS_UNDEFINED;
+    }
+    surface_up = false;
+    hidden = false;
+    phase = Phase::Idle;
+    have_grant = false;
+    inflight = 0;
+    settled_w = 0;
+    settled_h = 0;
+    in_draw = false;
+    current.clear();
+}
+
+JsRealm::JsRealm(std::string id, std::string slot)
+    : id_(std::move(id))
+    , slot_(std::move(slot))
+    , state_(new State(this))
+{
+}
+
+JsRealm::~JsRealm()
+{
+    delete state_;
+    state_ = nullptr;
+}
+
+const std::string &JsRealm::id() const
+{
+    return id_;
+}
+
+const std::string &JsRealm::slot() const
+{
+    return slot_;
+}
+
+bool JsRealm::alive() const
+{
+    return state_ != nullptr && state_->alive && state_->ctx != nullptr;
+}
+
+const std::string &JsRealm::disable_reason() const
+{
+    static const std::string empty;
+    return state_ == nullptr ? empty : state_->disable_reason;
+}
+
+bool JsRealm::in_hook() const
+{
+    return state_ != nullptr && state_->hook_depth > 0;
+}
+
+void JsRealm::bind_actions(ActionRunner *actions, std::string home)
+{
+    if (state_ == nullptr)
+        return;
+    state_->actions = actions;
+    state_->home = std::move(home);
+}
+
+void JsRealm::bind_internal(std::function<void(const std::string &id)> fn)
+{
+    if (state_ != nullptr)
+        state_->internal_fn = std::move(fn);
+}
+
+void JsRealm::bind_snapshot(std::function<std::string(const std::string &name)> fn)
+{
+    if (state_ != nullptr)
+        state_->snapshot_fn = std::move(fn);
+}
+
+void JsRealm::bind_grant(std::function<JsGrant(double width, double height, bool live)> fn)
+{
+    if (state_ != nullptr)
+        state_->grant_fn = std::move(fn);
+}
+
+void JsRealm::bind_close(std::function<void()> fn)
+{
+    if (state_ != nullptr)
+        state_->close_fn = std::move(fn);
+}
+
+void JsRealm::bind_schedule(std::function<void()> fn)
+{
+    if (state_ != nullptr)
+        state_->schedule_fn = std::move(fn);
+}
+
+void JsRealm::bind_fonts(std::function<void(std::string *ui, std::string *icon, int *px)> fn)
+{
+    if (state_ != nullptr)
+        state_->fonts_fn = std::move(fn);
+}
+
+JsStart JsRealm::start(const std::string &source, const std::string &filename, std::vector<JsAsset> assets)
+{
+    if (state_ == nullptr)
+        return JsStart::Disabled;
+    if (state_->rt != nullptr) {
+        std::fprintf(stderr, "upquick: %s load error\n", id_.c_str());
+        return JsStart::Disabled;
+    }
+    state_->assets = std::move(assets);
+    state_->alive = true;
+    if (!state_->boot() || !state_->seal() || !state_->install_host()) {
+        std::fprintf(stderr, "upquick: %s load error\n", id_.c_str());
+        state_->alive = false;
+        state_->release();
+        return JsStart::Disabled;
+    }
+    JsStart status = JsStart::Ready;
+    {
+        status = state_->eval_plugin(source, filename);
+    }
+    if (!alive())
+        return JsStart::Disabled;
+    return status;
+}
+
+JsRealm::CardOpen JsRealm::begin_card()
+{
+    CardOpen card;
+    if (state_ == nullptr || !alive()) {
+        card.closed = true;
+        return card;
+    }
+    if (state_->surface_up)
+        state_->destroy_card();
+    state_->phase = State::Phase::Creating;
+    state_->surface_up = true;
+    state_->hidden = false;
+    state_->closed_before_open = false;
+    state_->window_close_sent = false;
+    state_->have_grant = false;
+    state_->grant_w = 48;
+    state_->grant_h = 48;
+    state_->close_deferred = false;
+    if (!make_surface(state_)) {
+        state_->surface_up = false;
+        state_->phase = State::Phase::Idle;
+        card.closed = true;
+        return card;
+    }
+    JSValue shell_holder = JS_GetGlobalObject(state_->ctx);
+    JSValue shell = JS_IsException(shell_holder) ? JS_EXCEPTION : JS_GetPropertyStr(state_->ctx, shell_holder, "shell");
+    JSValue fn = JS_IsException(shell) ? JS_EXCEPTION : JS_GetPropertyStr(state_->ctx, shell, "onSurface");
+    {
+        HookGuard guard(state_, "onSurface");
+        if (JS_IsException(shell_holder) || JS_IsException(shell) || JS_IsException(fn)) {
+            state_->take("onSurface");
+        } else if (JS_IsFunction(state_->ctx, fn)) {
+            JSValue args[1] = {state_->surface};
+            JSValue result = JS_Call(state_->ctx, fn, shell, 1, args);
+            if (JS_IsException(result) || state_->interrupt_fired)
+                state_->take("onSurface");
+            else
+                JS_FreeValue(state_->ctx, result);
+        }
+        if (state_->ctx != nullptr) {
+            if (!JS_IsException(fn))
+                JS_FreeValue(state_->ctx, fn);
+            if (!JS_IsException(shell))
+                JS_FreeValue(state_->ctx, shell);
+            if (!JS_IsException(shell_holder))
+                JS_FreeValue(state_->ctx, shell_holder);
+        }
+    }
+    if (!alive() || state_->closed_before_open || state_->phase != State::Phase::Creating) {
+        card.closed = true;
+        state_->destroy_card();
+        return card;
+    }
+    card.width = state_->have_grant ? state_->grant_w : 48;
+    card.height = state_->have_grant ? state_->grant_h : 48;
+    return card;
+}
+
+void JsRealm::note_opened()
+{
+    if (state_ != nullptr && state_->phase == State::Phase::Creating && alive() && !state_->closed_before_open)
+        state_->phase = State::Phase::Open;
+}
+
+void JsRealm::show_card()
+{
+    if (state_ == nullptr || state_->phase != State::Phase::Open || !alive())
+        return;
+    state_->call_surface("onShow", 0, nullptr, true);
+}
+
+void JsRealm::draw_card()
+{
+    if (state_ == nullptr || state_->phase != State::Phase::Open || !alive() || state_->ctx == nullptr)
+        return;
+    {
+        HookGuard guard(state_, "onDraw");
+        state_->in_draw = true;
+        state_->current.clear();
+        state_->stack = 0;
+        JSValue ctx_obj = make_ctx(state_->ctx);
+        JSValue fn = JS_GetPropertyStr(state_->ctx, state_->surface, "onDraw");
+        bool failed = JS_IsException(ctx_obj) || JS_IsException(fn);
+        bool drew = false;
+        if (!failed && JS_IsFunction(state_->ctx, fn)) {
+            JSValue args[1] = {ctx_obj};
+            JSValue result = JS_Call(state_->ctx, fn, state_->surface, 1, args);
+            failed = JS_IsException(result) || state_->interrupt_fired;
+            if (failed)
+                state_->take("onDraw");
+            else {
+                JS_FreeValue(state_->ctx, result);
+                drew = true;
+            }
+        }
+        if (state_->ctx != nullptr) {
+            if (!JS_IsException(fn))
+                JS_FreeValue(state_->ctx, fn);
+            if (!JS_IsException(ctx_obj))
+                JS_FreeValue(state_->ctx, ctx_obj);
+        }
+        state_->in_draw = false;
+        if (drew)
+            state_->good.swap(state_->current);
+        else
+            state_->current.clear();
+    }
+}
+
+void JsRealm::hide_card()
+{
+    if (state_ != nullptr)
+        state_->hide_card();
+}
+
+void JsRealm::destroy_card()
+{
+    if (state_ != nullptr)
+        state_->destroy_card();
+}
+
+void JsRealm::settle_card(int width, int height)
+{
+    if (state_ == nullptr || !alive() || state_->phase != State::Phase::Open || state_->ctx == nullptr)
+        return;
+    state_->settled_w = width;
+    state_->settled_h = height;
+    JS_SetPropertyStr(state_->ctx, state_->surface, "width", JS_NewInt32(state_->ctx, width));
+    JS_SetPropertyStr(state_->ctx, state_->surface, "height", JS_NewInt32(state_->ctx, height));
+    const int expected_w = state_->have_grant ? state_->grant_w : 48;
+    const int expected_h = state_->have_grant ? state_->grant_h : 48;
+    const int ticket = state_->inflight;
+    state_->inflight = 0;
+    JSValue event = bare_object(state_->ctx);
+    if (!JS_IsException(event)) {
+        define_value(state_->ctx, event, "phase", JS_NewString(state_->ctx, "settled"), JS_PROP_C_W_E);
+        define_value(state_->ctx, event, "ticket", JS_NewInt32(state_->ctx, ticket), JS_PROP_C_W_E);
+        define_value(state_->ctx, event, "width", JS_NewInt32(state_->ctx, width), JS_PROP_C_W_E);
+        define_value(state_->ctx, event, "height", JS_NewInt32(state_->ctx, height), JS_PROP_C_W_E);
+        JSValue args[1] = {event};
+        state_->call_surface("onResize", 1, args, state_->hook_depth == 0);
+        if (state_->ctx != nullptr)
+            JS_FreeValue(state_->ctx, event);
+    } else {
+        clear_exception(state_->ctx);
+    }
+    if (alive() && (width != expected_w || height != expected_h))
+        draw_card();
+}
+
+void JsRealm::pointer_card(const char *type, const char *button, double x, double y, int delta)
+{
+    if (state_ == nullptr || !alive() || state_->phase != State::Phase::Open || state_->ctx == nullptr)
+        return;
+    JSValue event = bare_object(state_->ctx);
+    if (JS_IsException(event)) {
+        clear_exception(state_->ctx);
+        return;
+    }
+    define_value(state_->ctx, event, "type", JS_NewString(state_->ctx, type == nullptr ? "" : type), JS_PROP_C_W_E);
+    if (button == nullptr)
+        define_value(state_->ctx, event, "button", JS_NULL, JS_PROP_C_W_E);
+    else
+        define_value(state_->ctx, event, "button", JS_NewString(state_->ctx, button), JS_PROP_C_W_E);
+    define_value(state_->ctx, event, "x", JS_NewFloat64(state_->ctx, x), JS_PROP_C_W_E);
+    define_value(state_->ctx, event, "y", JS_NewFloat64(state_->ctx, y), JS_PROP_C_W_E);
+    define_value(state_->ctx, event, "delta", JS_NewInt32(state_->ctx, delta), JS_PROP_C_W_E);
+    JSValue args[1] = {event};
+    state_->call_surface("onPointer", 1, args, state_->hook_depth == 0);
+    if (state_->ctx != nullptr)
+        JS_FreeValue(state_->ctx, event);
+}
+
+bool JsRealm::publish(const std::string &source, const std::string &json)
+{
+    if (state_ == nullptr || !alive() || state_->ctx == nullptr)
+        return false;
+    if (state_->hook_depth > 0)
+        return true;
+    bool ran = false;
+    const std::size_t count = state_->subs.size();
+    for (std::size_t i = 0; i < count; ++i) {
+        State::Sub &sub = state_->subs[i];
+        if (!sub.live || sub.source != source)
+            continue;
+        {
+            HookGuard guard(state_, "subscribe");
+            JSValue held = JS_DupValue(state_->ctx, sub.fn);
+            JSValue snapshot = JS_IsException(held) ? JS_EXCEPTION : state_->parse_snapshot(json);
+            if (JS_IsException(held) || JS_IsException(snapshot)) {
+                if (!JS_IsException(held) && state_->ctx != nullptr)
+                    JS_FreeValue(state_->ctx, held);
+                if (!JS_IsException(snapshot) && state_->ctx != nullptr)
+                    JS_FreeValue(state_->ctx, snapshot);
+                state_->take("subscribe");
+            } else {
+                JSValue args[1] = {snapshot};
+                JSValue result = JS_Call(state_->ctx, held, JS_UNDEFINED, 1, args);
+                if (state_->ctx != nullptr) {
+                    JS_FreeValue(state_->ctx, snapshot);
+                    JS_FreeValue(state_->ctx, held);
+                }
+                if (JS_IsException(result) || state_->interrupt_fired) {
+                    const bool hard = state_->take("subscribe");
+                    if (!hard)
+                        ran = true;
+                } else {
+                    if (state_->ctx != nullptr)
+                        JS_FreeValue(state_->ctx, result);
+                    ran = true;
+                }
+            }
+        }
+        if (!alive())
+            return false;
+    }
+    if (ran && alive())
+        state_->arm_draw();
+    return alive();
+}
+
+void JsRealm::pump()
+{
+    if (state_ == nullptr || !alive())
+        return;
+    if (state_->hook_depth > 0) {
+        if ((state_->draw_deferred || state_->close_deferred) && state_->schedule_fn) {
+            state_->schedule_posted = false;
+            state_->schedule_posted = true;
+            state_->schedule_fn();
+        }
+        return;
+    }
+    state_->schedule_posted = false;
+    if (state_->close_deferred) {
+        state_->close_deferred = false;
+        state_->perform_close();
+    }
+    if (state_->draw_deferred && alive() && state_->phase == State::Phase::Open && !state_->hidden) {
+        state_->draw_deferred = false;
+        draw_card();
+    }
+}
+
+std::string JsRealm::global_string(const char *name) const
+{
+    if (state_ == nullptr || state_->ctx == nullptr || name == nullptr || !alive())
+        return {};
+    JSValue global = JS_GetGlobalObject(state_->ctx);
+    JSValue value = JS_GetPropertyStr(state_->ctx, global, name);
+    JS_FreeValue(state_->ctx, global);
+    if (JS_IsException(value)) {
+        clear_exception(state_->ctx);
+        return {};
+    }
+    if (JS_IsUndefined(value) || JS_IsNull(value)) {
+        JS_FreeValue(state_->ctx, value);
+        return {};
+    }
+    const char *text = JS_ToCString(state_->ctx, value);
+    std::string out = text == nullptr ? std::string() : std::string(text);
+    if (text != nullptr)
+        JS_FreeCString(state_->ctx, text);
+    JS_FreeValue(state_->ctx, value);
+    return out;
+}
+
+bool JsRealm::eval_hook(const std::string &source, const char *filename)
+{
+    if (state_ == nullptr || !alive() || state_->ctx == nullptr)
+        return false;
+    JsStart status = JsStart::Ready;
+    {
+        HookGuard guard(state_, "eval");
+        const char *name = filename == nullptr ? "hook.js" : filename;
+        JSValue result = JS_Eval(state_->ctx, source.c_str(), source.size(), name,
+                                 JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT);
+        if (JS_IsException(result) || state_->interrupt_fired) {
+            const bool hard = state_->take("eval");
+            status = hard ? JsStart::Disabled : JsStart::HookError;
+        } else {
+            JS_FreeValue(state_->ctx, result);
+        }
+    }
+    return status == JsStart::Ready && alive();
+}
+
+bool JsRealm::call_hook(const char *function_name)
+{
+    if (state_ == nullptr || !alive() || state_->ctx == nullptr || function_name == nullptr)
+        return false;
+    bool ok = false;
+    {
+        HookGuard guard(state_, function_name);
+        JSValue global = JS_GetGlobalObject(state_->ctx);
+        JSValue fn = JS_GetPropertyStr(state_->ctx, global, function_name);
+        JS_FreeValue(state_->ctx, global);
+        if (JS_IsException(fn)) {
+            state_->take(function_name);
+        } else if (!JS_IsFunction(state_->ctx, fn)) {
+            JS_FreeValue(state_->ctx, fn);
+        } else {
+            JSValue result = JS_Call(state_->ctx, fn, JS_UNDEFINED, 0, nullptr);
+            JS_FreeValue(state_->ctx, fn);
+            if (JS_IsException(result) || state_->interrupt_fired)
+                state_->take(function_name);
+            else {
+                JS_FreeValue(state_->ctx, result);
+                ok = true;
+            }
+        }
+    }
+    return ok && alive();
+}
+
+bool JsRealm::import_failed(const char *specifier)
+{
+    if (state_ == nullptr || !alive() || state_->ctx == nullptr || specifier == nullptr)
+        return true;
+    std::string source = "import(\"";
+    for (const char *cursor = specifier; *cursor != '\0'; ++cursor) {
+        if (*cursor == '\\' || *cursor == '"')
+            source.push_back('\\');
+        source.push_back(*cursor);
+    }
+    source += "\")";
+    bool failed = true;
+    {
+        HookGuard guard(state_, "import");
+        JSValue result = JS_Eval(state_->ctx, source.c_str(), source.size(), "import.js",
+                                 JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT);
+        if (JS_IsException(result) || state_->interrupt_fired) {
+            clear_exception(state_->ctx);
+            state_->interrupt_fired = false;
+            failed = true;
+        } else if (JS_IsPromise(result)) {
+            const JSPromiseStateEnum promise = JS_PromiseState(state_->ctx, result);
+            JS_FreeValue(state_->ctx, result);
+            failed = promise != JS_PROMISE_FULFILLED;
+        } else {
+            JS_FreeValue(state_->ctx, result);
+            failed = true;
+        }
+    }
+    return failed;
+}

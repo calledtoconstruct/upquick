@@ -15,6 +15,11 @@ ModuleView plain(const std::string &id, const char *icon, const std::string &tex
     return module;
 }
 
+bool card_slot(const std::string &id)
+{
+    return id == "date" || id == "volume" || id == "weather" || id == "world-clock" || id == "battery";
+}
+
 } // namespace
 
 std::string weather_label(bool available, const std::string &text)
@@ -41,9 +46,14 @@ ClickResult module_click(const std::string &id)
     return result;
 }
 
-PressResult module_press(const std::string &id)
+PressResult module_press(const std::string &id, bool slot_loaded)
 {
     PressResult result;
+    if (slot_loaded && card_slot(id)) {
+        result.kind = PressKind::Surface;
+        result.id = id;
+        return result;
+    }
     if (id == "memory" || id == "battery") {
         result.kind = PressKind::Close;
         result.close = true;

@@ -1,0 +1,5 @@
+{
+  "id": "battery",
+  "slot": "battery",
+  "entry": "main.js"
+}

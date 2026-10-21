@@ -62,7 +62,7 @@ struct ClickResult {
     std::string id;
 };
 
-enum class PressKind { None, Close, Command };
+enum class PressKind { None, Close, Command, Surface };
 
 // close is independent of kind so a command can also dismiss an open card.
 struct PressResult {
@@ -81,9 +81,12 @@ public:
     virtual void scroll_volume(int direction) = 0;
     virtual void close_popup() = 0;
     virtual void modules_painted(const std::vector<ModuleSpan> &) {}
+    // False keeps today's click: card slots do nothing, battery and memory only close.
+    virtual bool slot_loaded(const std::string &) { return false; }
+    virtual void activate_slot(const std::string &) {}
 };
 
 std::string weather_label(bool available, const std::string &text);
 BarRow build_bar_row(const BarFacts &facts);
 ClickResult module_click(const std::string &id);
-PressResult module_press(const std::string &id);
+PressResult module_press(const std::string &id, bool slot_loaded = false);

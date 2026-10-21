@@ -1,0 +1,5 @@
+{
+  "id": "weather",
+  "slot": "weather",
+  "entry": "main.js"
+}

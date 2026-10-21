@@ -399,6 +399,14 @@ void UpQuickSurface::follow(const MotionFrame &frame, bool new_motion)
             widget_mapped_ = false;
         }
     }
+    if (new_motion)
+        settled_sent_ = false;
+    if (frame.mapped && !motion_.running() && host_ != nullptr && !settled_sent_) {
+        settled_sent_ = true;
+        const int content_w = std::max(0, frame.box.width - kChromeW);
+        const int content_h = std::max(0, frame.box.height - kChromeH);
+        host_->popup_settled(content_w, content_h);
+    }
     notify();
 }
 

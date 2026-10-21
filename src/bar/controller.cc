@@ -4,13 +4,24 @@
 #include "bar/pin_query.h"
 #include "bar/placement.h"
 #include "bar/strut.h"
+#include "data/json.h"
 #include "data/pulse.h"
+#include "js/runtime.h"
+#include "loader/loader.h"
+#include "loader/png.h"
 #include "x11/outputs.h"
 
 #include <QtGui/qguiapplication_platform.h>
 #include <QApplication>
+#include <QEvent>
+#include <QImageReader>
+#include <QMouseEvent>
+#include <QPointF>
+#include <QObject>
 #include <QTimer>
+#include <QWheelEvent>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -97,25 +108,58 @@ std::string i3_socket_path(xcb_connection_t *connection, xcb_window_t root)
 
 } // namespace
 
+class CardPointerFilter : public QObject {
+public:
+    explicit CardPointerFilter(DockController *controller)
+        : controller_(controller)
+    {
+    }
+
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (controller_ != nullptr && event != nullptr)
+            controller_->take_pointer(watched, event);
+        return false;
+    }
+
+private:
+    DockController *controller_ = nullptr;
+};
+
 DockController::DockController(UpQuickBar *bar)
     : bar_(bar)
     , pulse_(new PulseVolume)
 {
+    posts_ = new QObject;
+    pointer_ = new CardPointerFilter(this);
     if (bar_ == nullptr)
         return;
     bar_->set_actions(this);
     surface_ = new UpQuickSurface(bar_);
     surface_->set_host(this);
+    surface_->installEventFilter(pointer_);
 }
 
 DockController::~DockController()
 {
-    stop_timers();
+    ++epoch_;
+    delete posts_;
+    posts_ = nullptr;
+    open_slot_.clear();
+    for (const std::unique_ptr<JsRealm> &realm : realms_) {
+        if (realm != nullptr)
+            realm->destroy_card();
+    }
+    realms_.clear();
     if (surface_ != nullptr) {
-        surface_->unmap_popup();
+        surface_->removeEventFilter(pointer_);
         surface_->set_host(nullptr);
+        surface_->unmap_popup();
         surface_ = nullptr;
     }
+    delete pointer_;
+    pointer_ = nullptr;
+    stop_timers();
     reap_pin_child();
     i3_.close();
     delete pulse_;
@@ -157,6 +201,7 @@ bool DockController::start(std::chrono::steady_clock::time_point process_start)
         filter_installed_ = true;
     }
     load_samples();
+    load_realms();
     apply();
     if (pulse_ != nullptr)
         pulse_->start();
@@ -196,6 +241,7 @@ void DockController::publish()
     bar_->set_row(row);
     if (surface_ != nullptr)
         surface_->set_theme(row.background, row.accent);
+    deliver_mapped();
 }
 
 void DockController::sample_time()
@@ -340,6 +386,9 @@ void DockController::scroll_workspace(int direction)
 
 void DockController::close_popup()
 {
+    JsRealm *realm = open_slot_.empty() ? nullptr : realm_for_slot(open_slot_);
+    if (realm != nullptr)
+        realm->hide_card();
     if (surface_ != nullptr)
         surface_->close_popup();
 }
@@ -363,9 +412,14 @@ void DockController::modules_painted(const std::vector<ModuleSpan> &modules)
 
 void DockController::popup_changed(const std::string &module_id, bool mapped)
 {
-    if (bar_ == nullptr)
+    if (bar_ != nullptr)
+        bar_->set_popup_module(mapped ? module_id : std::string());
+    if (mapped || open_slot_.empty())
         return;
-    bar_->set_popup_module(mapped ? module_id : std::string());
+    JsRealm *realm = realm_for_slot(open_slot_);
+    open_slot_.clear();
+    if (realm != nullptr)
+        realm->destroy_card();
 }
 
 void DockController::sync_place()
@@ -487,4 +541,387 @@ bool DockController::nativeEventFilter(const QByteArray &eventType, void *messag
     if (relevant)
         apply();
     return false;
+}
+
+JsRealm *DockController::realm_for_slot(const std::string &slot) const
+{
+    for (const std::unique_ptr<JsRealm> &realm : realms_) {
+        if (realm != nullptr && realm->slot() == slot)
+            return realm.get();
+    }
+    return nullptr;
+}
+
+bool DockController::slot_loaded(const std::string &id)
+{
+    const JsRealm *realm = realm_for_slot(id);
+    return realm != nullptr && realm->alive();
+}
+
+std::string DockController::snapshot_json(const std::string &name) const
+{
+    if (name == "time")
+        return time_json(time_);
+    if (name == "battery")
+        return battery_json(battery_);
+    if (name == "cpu")
+        return cpu_json(cpu_);
+    if (name == "memory")
+        return memory_json(memory_);
+    if (name == "disk")
+        return disk_json(disk_);
+    if (name == "network")
+        return network_json(network_);
+    if (name == "volume")
+        return volume_json(volume_);
+    if (name == "i3")
+        return i3_json(i3_snapshot_);
+    if (name == "theme")
+        return theme_json(theme_);
+    if (name == "weather")
+        return json_unavailable("weather", 0, "unavailable");
+    if (name == "zones")
+        return json_unavailable("zones", 0, "pending");
+    return {};
+}
+
+void DockController::remember_seqs()
+{
+    seen_time_ = time_.seq;
+    seen_battery_ = battery_.seq;
+    seen_cpu_ = cpu_.seq;
+    seen_memory_ = memory_.seq;
+    seen_disk_ = disk_.seq;
+    seen_network_ = network_.seq;
+    seen_volume_ = volume_.seq;
+    seen_i3_ = i3_snapshot_.seq;
+    seen_theme_ = theme_.seq;
+}
+
+void DockController::post(std::function<void()> fn)
+{
+    if (posts_ == nullptr)
+        return;
+    const std::uint64_t epoch = epoch_;
+    auto *timer = new QTimer(posts_);
+    timer->setSingleShot(true);
+    QObject::connect(timer, &QTimer::timeout, timer, [this, epoch, timer, fn = std::move(fn)]() {
+        timer->deleteLater();
+        if (epoch != epoch_ || posts_ == nullptr)
+            return;
+        fn();
+    });
+    timer->start(0);
+}
+
+void DockController::deliver_mapped()
+{
+    const bool mapped = surface_ != nullptr && surface_->popup_mapped() && !open_slot_.empty();
+    JsRealm *realm = mapped ? realm_for_slot(open_slot_) : nullptr;
+    if (realm == nullptr || !realm->alive()) {
+        remember_seqs();
+        return;
+    }
+    if (realm->in_hook()) {
+        if (!deliver_queued_) {
+            deliver_queued_ = true;
+            post([this]() {
+                deliver_queued_ = false;
+                deliver_mapped();
+            });
+        }
+        return;
+    }
+    struct Item {
+        const char *name;
+        std::uint64_t seq;
+        std::uint64_t *seen;
+    };
+    const Item items[] = {
+        {"time", time_.seq, &seen_time_},
+        {"battery", battery_.seq, &seen_battery_},
+        {"cpu", cpu_.seq, &seen_cpu_},
+        {"memory", memory_.seq, &seen_memory_},
+        {"disk", disk_.seq, &seen_disk_},
+        {"network", network_.seq, &seen_network_},
+        {"volume", volume_.seq, &seen_volume_},
+        {"i3", i3_snapshot_.seq, &seen_i3_},
+        {"theme", theme_.seq, &seen_theme_},
+    };
+    for (const Item &item : items) {
+        if (item.seen == nullptr || item.seq == *item.seen)
+            continue;
+        const bool ok = realm->publish(item.name, snapshot_json(item.name));
+        *item.seen = item.seq;
+        if (!ok || !realm->alive())
+            return;
+    }
+}
+
+void DockController::run_internal(const std::string &id)
+{
+    if (pulse_ == nullptr)
+        return;
+    VolumeSink sink = pulse_->sink();
+    if (!sink.present)
+        return;
+    if (id == "volume-up")
+        volume_change(&sink, 5);
+    else if (id == "volume-down")
+        volume_change(&sink, -5);
+    else if (id == "volume-toggle-mute")
+        volume_toggle_mute(&sink);
+    else
+        return;
+    pulse_->set_local(sink);
+    pulse_->apply(sink);
+    volume_ = volume_snapshot(sink, ++volume_seq_);
+    pulse_generation_ = pulse_->generation();
+    publish();
+}
+
+void DockController::load_realms()
+{
+    QImageReader::setAllocationLimit(1);
+    LoaderEnv env;
+    const char *data = std::getenv("UPQUICK_DATA");
+    if (data != nullptr && data[0] != '\0')
+        env.first_party_root = data;
+    else
+        env.first_party_root = "/usr/local/share/upquick/plugins";
+    env.home = passwd_home();
+    const char *config_home = std::getenv("XDG_CONFIG_HOME");
+    std::string config_root;
+    if (config_home != nullptr && config_home[0] != '\0')
+        config_root = config_home;
+    else if (!env.home.empty())
+        config_root = env.home + "/.config";
+    if (!config_root.empty()) {
+        env.user_root = config_root + "/upquick/plugins";
+        env.config_path = config_root + "/upquick/config.json";
+    }
+    const char *state = std::getenv("XDG_STATE_HOME");
+    if (state != nullptr)
+        env.xdg_state_home = state;
+    const char *data_home = std::getenv("XDG_DATA_HOME");
+    if (data_home != nullptr)
+        env.xdg_data_home = data_home;
+    const char *up_state = std::getenv("UP_STATE_DIR");
+    if (up_state != nullptr)
+        env.up_state_dir = up_state;
+
+    LoadResult loaded = load_plugins(env);
+    if (loaded.config.invalid)
+        std::fprintf(stderr, "upquick: config.json invalid\n");
+    for (const auto &action : loaded.config.actions)
+        actions_.replace_argv(action.first, action.second);
+
+    for (PluginProgram &program : loaded.plugins) {
+        std::vector<JsAsset> assets;
+        bool assets_ok = true;
+        for (PluginAsset &asset : program.assets) {
+            JsAsset decoded;
+            decoded.name = asset.name;
+            if (!decode_png_asset(asset.bytes, &decoded.width, &decoded.height, &decoded.rgba)) {
+                assets_ok = false;
+                asset.bytes.clear();
+                break;
+            }
+            asset.bytes.clear();
+            asset.bytes.shrink_to_fit();
+            assets.push_back(std::move(decoded));
+        }
+        program.source.shrink_to_fit();
+        if (!assets_ok) {
+            program.source.clear();
+            std::fprintf(stderr, "upquick: %s load error\n", program.id.c_str());
+            continue;
+        }
+        auto realm = std::make_unique<JsRealm>(program.id, program.slot);
+        const std::string slot = program.slot;
+        const std::string filename = program.entry;
+        realm->bind_actions(&actions_, env.home);
+        realm->bind_internal([this](const std::string &id) { run_internal(id); });
+        realm->bind_snapshot([this](const std::string &name) { return snapshot_json(name); });
+        realm->bind_grant([this, slot](double width, double height, bool live) {
+            JsGrant grant;
+            if (!live) {
+                const ContentGrant content = clamp_content(width, height, width_, height_);
+                if (content.range_error)
+                    grant.range = true;
+                else {
+                    grant.width = content.width;
+                    grant.height = content.height;
+                    grant.clamped = content.clamped;
+                    grant.scale = content.scale > 0 ? content.scale : 1;
+                }
+                return grant;
+            }
+            if (surface_ == nullptr || open_slot_ != slot) {
+                grant.closed = true;
+                return grant;
+            }
+            const SurfaceGrant surface = surface_->request_size(width, height);
+            if (surface.result == SurfaceResult::Range)
+                grant.range = true;
+            else if (surface.result != SurfaceResult::Ok)
+                grant.closed = true;
+            else {
+                grant.width = surface.width;
+                grant.height = surface.height;
+                grant.clamped = surface.clamped;
+                grant.scale = surface.scale > 0 ? surface.scale : 1;
+            }
+            return grant;
+        });
+        realm->bind_close([this, slot]() {
+            if (open_slot_ == slot)
+                close_popup();
+        });
+        realm->bind_schedule([this, slot]() {
+            post([this, slot]() {
+                JsRealm *scheduled = realm_for_slot(slot);
+                if (scheduled != nullptr)
+                    scheduled->pump();
+            });
+        });
+        realm->bind_fonts([this](std::string *ui, std::string *icon, int *px) {
+            if (ui != nullptr)
+                *ui = theme_.font_family.empty() ? std::string(kThemeFont) : theme_.font_family;
+            if (icon != nullptr)
+                *icon = theme_.icon_font_family.empty() ? std::string(kThemeIconFont) : theme_.icon_font_family;
+            if (px != nullptr)
+                *px = theme_.font_size > 0 ? theme_.font_size : kThemeFontPx;
+        });
+        const JsStart status = realm->start(program.source, filename, std::move(assets));
+        program.source.clear();
+        program.source.shrink_to_fit();
+        if ((status == JsStart::Ready || status == JsStart::HookError) && realm->alive())
+            realms_.push_back(std::move(realm));
+    }
+}
+
+void DockController::activate_slot(const std::string &slot)
+{
+    JsRealm *realm = realm_for_slot(slot);
+    if (realm == nullptr || !realm->alive() || surface_ == nullptr)
+        return;
+    const bool mapped = surface_->popup_mapped();
+    if (mapped && open_slot_ == slot) {
+        close_popup();
+        return;
+    }
+    if (mapped) {
+        JsRealm *previous = open_slot_.empty() ? nullptr : realm_for_slot(open_slot_);
+        open_slot_ = slot;
+        if (previous != nullptr && previous != realm)
+            previous->destroy_card();
+        const JsRealm::CardOpen card = realm->begin_card();
+        if (card.closed || !realm->alive()) {
+            realm->destroy_card();
+            open_slot_.clear();
+            close_popup();
+            return;
+        }
+        const SurfaceGrant grant = surface_->handoff_module(slot, card.width, card.height);
+        if (grant.result != SurfaceResult::Ok) {
+            realm->destroy_card();
+            open_slot_.clear();
+            close_popup();
+            return;
+        }
+        realm->note_opened();
+        realm->show_card();
+        realm->draw_card();
+        return;
+    }
+    if (!open_slot_.empty()) {
+        JsRealm *previous = realm_for_slot(open_slot_);
+        open_slot_.clear();
+        if (previous != nullptr)
+            previous->destroy_card();
+    }
+    const JsRealm::CardOpen card = realm->begin_card();
+    if (card.closed || !realm->alive()) {
+        realm->destroy_card();
+        return;
+    }
+    open_slot_ = slot;
+    const SurfaceGrant grant = surface_->open_module(slot, card.width, card.height);
+    if (grant.result != SurfaceResult::Ok) {
+        realm->destroy_card();
+        open_slot_.clear();
+        return;
+    }
+    realm->note_opened();
+    realm->show_card();
+    realm->draw_card();
+}
+
+void DockController::popup_settled(int content_width, int content_height)
+{
+    if (open_slot_.empty() || surface_ == nullptr || !surface_->popup_mapped())
+        return;
+    JsRealm *realm = realm_for_slot(open_slot_);
+    if (realm == nullptr || !realm->alive())
+        return;
+    if (realm->in_hook()) {
+        post([this, content_width, content_height]() { popup_settled(content_width, content_height); });
+        return;
+    }
+    realm->settle_card(content_width, content_height);
+}
+
+void DockController::take_pointer(QObject *watched, QEvent *event)
+{
+    if (event == nullptr || surface_ == nullptr || !surface_->popup_mapped() || open_slot_.empty())
+        return;
+    JsRealm *realm = realm_for_slot(open_slot_);
+    if (realm == nullptr || !realm->alive() || realm->in_hook())
+        return;
+    QWidget *widget = qobject_cast<QWidget *>(watched);
+    if (widget == nullptr)
+        widget = surface_;
+    const int content_w = std::max(0, widget->width() - kChromeW);
+    const int content_h = std::max(0, widget->height() - kChromeH);
+    const auto inside = [content_w, content_h](const QPointF &point, double *x, double *y) {
+        const double cx = point.x() - static_cast<double>(kChromeLeft);
+        const double cy = point.y() - static_cast<double>(kChromeTop);
+        if (cx < 0.0 || cy < 0.0 || cx >= static_cast<double>(content_w) || cy >= static_cast<double>(content_h))
+            return false;
+        if (x != nullptr)
+            *x = cx;
+        if (y != nullptr)
+            *y = cy;
+        return true;
+    };
+    if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease) {
+        auto *mouse = static_cast<QMouseEvent *>(event);
+        if (mouse->button() != Qt::LeftButton)
+            return;
+        double x = 0;
+        double y = 0;
+        if (!inside(mouse->position(), &x, &y))
+            return;
+        const char *type = event->type() == QEvent::MouseButtonPress ? "down" : "up";
+        realm->pointer_card(type, "left", x, y, 0);
+        return;
+    }
+    if (event->type() != QEvent::Wheel)
+        return;
+    auto *wheel = static_cast<QWheelEvent *>(event);
+    double x = 0;
+    double y = 0;
+    if (!inside(wheel->position(), &x, &y))
+        return;
+    int delta = 0;
+    if (wheel->angleDelta().y() > 0)
+        delta = 1;
+    else if (wheel->angleDelta().y() < 0)
+        delta = -1;
+    else if (wheel->angleDelta().x() > 0)
+        delta = 1;
+    else if (wheel->angleDelta().x() < 0)
+        delta = -1;
+    realm->pointer_card("wheel", nullptr, x, y, delta);
 }

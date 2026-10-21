@@ -21,6 +21,8 @@ public:
     virtual ~PopupHost() = default;
     // module_id is empty once the popup is unmapped. Handoff changes it without an unmap.
     virtual void popup_changed(const std::string &module_id, bool mapped) = 0;
+    // Content size, after chrome. Fires once when a motion settles while mapped.
+    virtual void popup_settled(int content_width, int content_height) { (void)content_width; (void)content_height; }
 };
 
 enum class SurfaceResult { Ok, Range, Closed, NoAnchor };
@@ -106,6 +108,7 @@ private:
     std::string anchor_id_;
     std::string notified_owner_;
     bool notified_mapped_ = false;
+    bool settled_sent_ = false;
     int epoch_ = 0;
     QColor background_{0x1e, 0x1e, 0x2e};
     QColor accent_{0x89, 0xb4, 0xfa};

@@ -8,14 +8,15 @@ The design is [docs/design.md](docs/design.md). It was written from the closed r
 
 ## Base plugin pack
 
-`docs/design.md` includes the base pack. Five first-party cards draw snapshots: calendar, volume, local weather, a world clock, and a battery detail. The shell owns the weather request and the zone calculation. Issues #18–#36 were the first adversarial pass (`7145a61b`). Issues #37–#39 were the second (`d1077d4`). The dock, PR 1, is on `main` at `aad3ea62`. Plugin issues stay ready until the quickjs-ng loader in issue #43 exists. Do not install quickjs-ng from this tree.
+`docs/design.md` includes the base pack. Five first-party cards draw snapshots: calendar, volume, local weather, a world clock, and a battery detail. The shell owns the weather request and the zone calculation. Issues #18–#36 were the first adversarial pass (`7145a61b`). Issues #37–#39 were the second (`d1077d4`). The dock, the row, and the popup are on `main`. Issue #43 adds the quickjs-ng loader. Issues #15–#17 add the weather, world-clock, and battery cards. `get("weather")` stays unavailable and `get("zones")` stays pending until a later shell fetch. Do not install quickjs-ng from this tree. This series was not built on the development machine.
 
 | Issue | State | Work |
 | --- | --- | --- |
 | [#14](http://meriupol.local:8080/joseph/upquick/-/work_items/14) | done | Slots and snapshots for the pack |
-| [#15](http://meriupol.local:8080/joseph/upquick/-/work_items/15) | ready | Local weather card |
-| [#16](http://meriupol.local:8080/joseph/upquick/-/work_items/16) | ready | World clock card |
-| [#17](http://meriupol.local:8080/joseph/upquick/-/work_items/17) | ready | Battery card |
+| [#15](http://meriupol.local:8080/joseph/upquick/-/work_items/15) | review | Local weather card |
+| [#16](http://meriupol.local:8080/joseph/upquick/-/work_items/16) | review | World clock card |
+| [#17](http://meriupol.local:8080/joseph/upquick/-/work_items/17) | review | Battery card |
+| [#43](http://meriupol.local:8080/joseph/upquick/-/work_items/43) | review | quickjs-ng loader and runtime |
 
 ## Closed research
 

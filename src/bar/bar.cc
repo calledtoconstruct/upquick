@@ -315,9 +315,12 @@ void UpQuickBar::mousePressEvent(QMouseEvent *event)
             actions_->close_popup();
             return;
         }
-        const PressResult press = module_press(hit.module.id);
+        const bool loaded = actions_->slot_loaded(hit.module.id);
+        const PressResult press = module_press(hit.module.id, loaded);
         if (press.kind == PressKind::Command)
             actions_->run_command(press.id);
+        else if (press.kind == PressKind::Surface)
+            actions_->activate_slot(press.id);
         if (press.close)
             actions_->close_popup();
         return;

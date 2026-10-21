@@ -9,14 +9,22 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
 class QTimer;
+class QObject;
+class QEvent;
 class UpQuickBar;
 class PulseVolume;
+class JsRealm;
+class CardPointerFilter;
 
 class DockController : public QAbstractNativeEventFilter, public BarActions, public PopupHost {
+    friend class CardPointerFilter;
+
 public:
     explicit DockController(UpQuickBar *bar);
     ~DockController() override;
@@ -35,13 +43,24 @@ public:
     void close_popup() override;
     void modules_painted(const std::vector<ModuleSpan> &modules) override;
     void popup_changed(const std::string &module_id, bool mapped) override;
+    void popup_settled(int content_width, int content_height) override;
+    bool slot_loaded(const std::string &id) override;
+    void activate_slot(const std::string &slot) override;
 
 private:
     void apply();
     void apply_pass();
     void reap_pin_child();
     void load_samples();
+    void load_realms();
     void publish();
+    void deliver_mapped();
+    void remember_seqs();
+    void post(std::function<void()> fn);
+    void run_internal(const std::string &id);
+    std::string snapshot_json(const std::string &name) const;
+    JsRealm *realm_for_slot(const std::string &slot) const;
+    void take_pointer(QObject *watched, QEvent *event);
     void sample_time();
     void sample_cpu_memory();
     void sample_network();
@@ -98,4 +117,19 @@ private:
     std::uint64_t i3_seq_ = 0;
     std::uint64_t pulse_generation_ = 0;
     std::uint64_t i3_generation_ = 0;
+    std::uint64_t seen_time_ = 0;
+    std::uint64_t seen_battery_ = 0;
+    std::uint64_t seen_cpu_ = 0;
+    std::uint64_t seen_memory_ = 0;
+    std::uint64_t seen_disk_ = 0;
+    std::uint64_t seen_network_ = 0;
+    std::uint64_t seen_volume_ = 0;
+    std::uint64_t seen_i3_ = 0;
+    std::uint64_t seen_theme_ = 0;
+    std::uint64_t epoch_ = 1;
+    bool deliver_queued_ = false;
+    std::string open_slot_;
+    std::vector<std::unique_ptr<JsRealm>> realms_;
+    QObject *posts_ = nullptr;
+    CardPointerFilter *pointer_ = nullptr;
 };

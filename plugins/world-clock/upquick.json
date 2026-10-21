@@ -1,0 +1,5 @@
+{
+  "id": "world-clock",
+  "slot": "world-clock",
+  "entry": "main.js"
+}

@@ -55,6 +55,17 @@ bool spawn_no_shell(const std::vector<std::string> &argv, int *child_pid)
 
 } // namespace
 
+bool known_command(const std::string &id)
+{
+    return id == "system-menu" || id == "system-monitor" || id == "disk-usage" || id == "wifi"
+        || internal_volume(id);
+}
+
+bool internal_volume(const std::string &id)
+{
+    return id == "volume-up" || id == "volume-down" || id == "volume-toggle-mute";
+}
+
 std::vector<std::string> command_argv(const std::string &id, const std::string &home)
 {
     const std::string prefix = home_prefix(home);
@@ -87,9 +98,48 @@ std::string passwd_home()
     return entry->pw_dir;
 }
 
+bool ActionRunner::replace_argv(const std::string &id, const std::vector<std::string> &argv)
+{
+    if (!known_command(id) || argv.empty() || argv.size() > 8 || argv_uses_shell(argv))
+        return false;
+    for (const std::string &arg : argv) {
+        if (arg.size() > 256)
+            return false;
+    }
+    replacements_[id] = argv;
+    return true;
+}
+
+std::vector<std::string> ActionRunner::argv_for(const std::string &id, const std::string &home) const
+{
+    const auto found = replacements_.find(id);
+    if (found != replacements_.end()) {
+        if (argv_uses_shell(found->second))
+            return {};
+        return found->second;
+    }
+    if (internal_volume(id))
+        return {};
+    const std::vector<std::string> argv = command_argv(id, home);
+    if (argv_uses_shell(argv))
+        return {};
+    return argv;
+}
+
+CommandKind ActionRunner::classify(const std::string &id, const std::string &home) const
+{
+    if (!known_command(id))
+        return CommandKind::Unknown;
+    if (!argv_for(id, home).empty())
+        return CommandKind::Spawn;
+    if (internal_volume(id) && replacements_.find(id) == replacements_.end())
+        return CommandKind::Internal;
+    return CommandKind::Unbound;
+}
+
 bool ActionRunner::run(const std::string &id, const std::string &home)
 {
-    const std::vector<std::string> argv = command_argv(id, home);
+    const std::vector<std::string> argv = argv_for(id, home);
     if (argv.empty() || argv_uses_shell(argv))
         return false;
     recorded.push_back(argv);

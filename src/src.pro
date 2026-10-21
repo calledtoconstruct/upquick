@@ -4,7 +4,7 @@ CONFIG -= app_bundle
 TARGET = upquick
 TEMPLATE = app
 INCLUDEPATH += $$PWD
-LIBS += -lxcb -lxcb-randr -lpulse
+LIBS += -lxcb -lxcb-randr -lpulse -lqjs
 QMAKE_CXXFLAGS += -Wall -Wextra
 SOURCES = \
     main.cc \
@@ -31,7 +31,10 @@ SOURCES = \
     x11/outputs.cc \
     animate/geom.cc \
     animate/motion.cc \
-    surface/surface.cc
+    surface/surface.cc \
+    loader/loader.cc \
+    loader/png.cc \
+    js/runtime.cc
 HEADERS = \
     lock.h \
     bar/strut.h \
@@ -58,4 +61,7 @@ HEADERS = \
     animate/ease.h \
     animate/geom.h \
     animate/motion.h \
-    surface/surface.h
+    surface/surface.h \
+    loader/loader.h \
+    loader/png.h \
+    js/runtime.h
