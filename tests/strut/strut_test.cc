@@ -1,13 +1,19 @@
+#include "bar/pin_query.h"
 #include "bar/placement.h"
 #include "bar/strut.h"
 #include "lock.h"
 
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
 
+#include <dirent.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -179,6 +185,112 @@ void check_lock_path()
            __LINE__);
 }
 
+const char *executable_or(const char *first, const char *second)
+{
+    if (access(first, X_OK) == 0)
+        return first;
+    return second;
+}
+
+bool has_live_sleep_child()
+{
+    DIR *dir = opendir("/proc");
+    if (dir == nullptr)
+        return false;
+    const int self = static_cast<int>(getpid());
+    bool found = false;
+    while (const dirent *entry = readdir(dir)) {
+        if (entry->d_name[0] < '1' || entry->d_name[0] > '9')
+            continue;
+        char path[64];
+        if (std::snprintf(path, sizeof path, "/proc/%s/stat", entry->d_name)
+            >= static_cast<int>(sizeof path))
+            continue;
+        FILE *file = std::fopen(path, "r");
+        if (file == nullptr)
+            continue;
+        char buf[512];
+        const std::size_t n = std::fread(buf, 1, sizeof buf - 1, file);
+        std::fclose(file);
+        if (n == 0)
+            continue;
+        buf[n] = '\0';
+        const char *open_paren = std::strchr(buf, '(');
+        const char *close_paren = std::strrchr(buf, ')');
+        if (open_paren == nullptr || close_paren == nullptr || close_paren <= open_paren + 1)
+            continue;
+        if (close_paren[1] != ' ' || close_paren[2] == '\0' || close_paren[3] != ' ')
+            continue;
+        const char state = close_paren[2];
+        const int ppid = std::atoi(close_paren + 4);
+        if (ppid != self || state == 'Z')
+            continue;
+        const std::string comm(open_paren + 1, close_paren);
+        if (comm == "sleep")
+            found = true;
+    }
+    closedir(dir);
+    return found;
+}
+
+void expect_under(std::chrono::steady_clock::duration elapsed, int limit_ms, const char *text,
+                  int line)
+{
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+    if (ms < limit_ms)
+        return;
+    std::fprintf(stderr, "fail strut_test.cc:%d: %s elapsed=%lldms limit=%dms\n", line, text,
+                 static_cast<long long>(ms), limit_ms);
+    ++g_failures;
+}
+
+void check_capture()
+{
+    const char *echo_bin = executable_or("/bin/echo", "/usr/bin/echo");
+    const char *sleep_bin = executable_or("/bin/sleep", "/usr/bin/sleep");
+    expect(access(echo_bin, X_OK) == 0, "echo binary", __LINE__);
+    expect(access(sleep_bin, X_OK) == 0, "sleep binary", __LINE__);
+
+    const auto echo_begin = std::chrono::steady_clock::now();
+    const auto echo_deadline = echo_begin + std::chrono::milliseconds(500);
+    const ProcessCapture echo =
+        capture_process_output(echo_bin, {echo_bin, "pin-ok"}, echo_deadline);
+    const auto echo_elapsed = std::chrono::steady_clock::now() - echo_begin;
+    expect_str(echo.text, "pin-ok\n", "echo stdout", __LINE__);
+    expect(echo.unreaped_pid < 0, "echo child is reaped", __LINE__);
+    expect_under(echo_elapsed, 300, "echo returns well inside the deadline", __LINE__);
+    expect(std::chrono::steady_clock::now() < echo_deadline, "echo deadline still ahead", __LINE__);
+
+    const auto sleep_begin = std::chrono::steady_clock::now();
+    const auto sleep_deadline = sleep_begin + std::chrono::milliseconds(80);
+    const ProcessCapture slow =
+        capture_process_output(sleep_bin, {sleep_bin, "30"}, sleep_deadline);
+    const auto sleep_elapsed = std::chrono::steady_clock::now() - sleep_begin;
+    expect(slow.text.empty(), "sleep past the deadline returns empty", __LINE__);
+    expect_under(sleep_elapsed, 300, "sleep capture finishes under 300 ms", __LINE__);
+    if (slow.unreaped_pid > 0) {
+        for (int i = 0; i < 10; ++i) {
+            if (reap_child_nowait(slow.unreaped_pid))
+                break;
+            poll(nullptr, 0, 5);
+        }
+    }
+    expect(!has_live_sleep_child(), "deadline kill does not leave a live sleep", __LINE__);
+    if (slow.unreaped_pid > 0 && !reap_child_nowait(slow.unreaped_pid)) {
+        kill(slow.unreaped_pid, SIGKILL);
+        reap_child_nowait(slow.unreaped_pid);
+    }
+
+    const auto past_begin = std::chrono::steady_clock::now();
+    const ProcessCapture missed = capture_process_output(
+        sleep_bin, {sleep_bin, "30"}, past_begin - std::chrono::milliseconds(20));
+    const auto past_elapsed = std::chrono::steady_clock::now() - past_begin;
+    expect(missed.text.empty(), "past deadline returns empty", __LINE__);
+    expect(missed.unreaped_pid < 0, "past deadline does not fork", __LINE__);
+    expect_under(past_elapsed, 50, "past deadline returns under 50 ms", __LINE__);
+    expect(!has_live_sleep_child(), "past deadline does not leave a live sleep", __LINE__);
+}
+
 void check_flock()
 {
     char name[] = "/tmp/upquick-locktest-XXXXXX";
@@ -210,6 +322,7 @@ int main()
     check_select();
     check_lock_path();
     check_flock();
+    check_capture();
     if (g_failures != 0) {
         std::fprintf(stderr, "upquick: strut_test %d failed\n", g_failures);
         return 1;

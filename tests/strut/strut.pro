@@ -8,4 +8,5 @@ QMAKE_CXXFLAGS += -Wall -Wextra
 SOURCES = strut_test.cc \
     ../../src/bar/strut.cc \
     ../../src/bar/placement.cc \
+    ../../src/bar/pin_query.cc \
     ../../src/lock.cc

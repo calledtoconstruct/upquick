@@ -3,6 +3,7 @@
 #include <QAbstractNativeEventFilter>
 #include <QByteArray>
 
+#include <chrono>
 #include <string>
 
 class UpQuickBar;
@@ -13,17 +14,20 @@ public:
     ~DockController() override;
 
     // Queries RandR and maps when a connected output is selected.
+    // The pin query is bounded by 500 ms from process_start.
     // False only when there is no xcb connection. No output keeps running.
-    bool start();
+    bool start(std::chrono::steady_clock::time_point process_start);
 
     bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *result) override;
 
 private:
     void apply();
     void apply_pass();
+    void reap_pin_child();
 
     UpQuickBar *bar_ = nullptr;
     std::string pin_;
+    int pin_child_ = -1;
     bool have_output_ = false;
     bool saw_no_output_ = false;
     bool applying_ = false;

@@ -1,6 +1,7 @@
 #include "bar/controller.h"
 
 #include "bar/bar.h"
+#include "bar/pin_query.h"
 #include "bar/placement.h"
 #include "bar/strut.h"
 #include "x11/outputs.h"
@@ -8,125 +9,36 @@
 #include <QtGui/qguiapplication_platform.h>
 #include <QApplication>
 
-#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
-
-#include <fcntl.h>
-#include <poll.h>
-#include <signal.h>
-#include <sys/wait.h>
-#include <unistd.h>
 
 #include <xcb/randr.h>
 #include <xcb/xcb.h>
 
 namespace {
 
-bool executable_on_path(const char *name)
+constexpr auto kMapBudget = std::chrono::milliseconds(500);
+
+std::string startup_pin(std::chrono::steady_clock::time_point process_start, int *unreaped_pid)
 {
-    const char *path = std::getenv("PATH");
-    if (path == nullptr || name == nullptr || name[0] == '\0')
-        return false;
-    std::string directory;
-    const char *cursor = path;
-    const auto matches = [&](const std::string &dir) {
-        if (dir.empty())
-            return false;
-        const std::string full = dir + "/" + name;
-        return access(full.c_str(), X_OK) == 0;
-    };
-    while (*cursor != '\0') {
-        if (*cursor == ':') {
-            if (matches(directory))
-                return true;
-            directory.clear();
-        } else {
-            directory.push_back(*cursor);
-        }
-        ++cursor;
-    }
-    return matches(directory);
-}
-
-std::string xrandr_query_text()
-{
-    int pipe_fd[2];
-    if (pipe(pipe_fd) != 0)
-        return {};
-    const pid_t pid = fork();
-    if (pid < 0) {
-        close(pipe_fd[0]);
-        close(pipe_fd[1]);
-        return {};
-    }
-    if (pid == 0) {
-        if (dup2(pipe_fd[1], STDOUT_FILENO) < 0)
-            _exit(127);
-        const int devnull = open("/dev/null", O_WRONLY | O_CLOEXEC);
-        if (devnull >= 0)
-            dup2(devnull, STDERR_FILENO);
-        close(pipe_fd[0]);
-        close(pipe_fd[1]);
-        execlp("xrandr", "xrandr", "--query", static_cast<char *>(nullptr));
-        _exit(127);
-    }
-    close(pipe_fd[1]);
-
-    std::string output;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
-    bool timed_out = false;
-    for (;;) {
-        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
-            deadline - std::chrono::steady_clock::now());
-        if (left.count() <= 0) {
-            timed_out = true;
-            break;
-        }
-        pollfd pfd{};
-        pfd.fd = pipe_fd[0];
-        pfd.events = POLLIN;
-        const int ready = poll(&pfd, 1, static_cast<int>(left.count()));
-        if (ready < 0) {
-            if (errno == EINTR)
-                continue;
-            timed_out = true;
-            break;
-        }
-        if (ready == 0) {
-            timed_out = true;
-            break;
-        }
-        char buffer[1024];
-        const ssize_t count = read(pipe_fd[0], buffer, sizeof buffer);
-        if (count > 0)
-            output.append(buffer, static_cast<std::size_t>(count));
-        else
-            break;
-    }
-    close(pipe_fd[0]);
-
-    int status = 0;
-    if (timed_out) {
-        kill(pid, SIGKILL);
-        waitpid(pid, &status, 0);
-        return {};
-    }
-    waitpid(pid, &status, 0);
-    return output;
-}
-
-std::string startup_pin()
-{
+    if (unreaped_pid != nullptr)
+        *unreaped_pid = -1;
+    const auto deadline = process_start + kMapBudget;
     const char *monitor = std::getenv("MONITOR");
     const std::string env = monitor == nullptr ? std::string() : std::string(monitor);
-    const bool on_path = executable_on_path("xrandr");
-    std::string query;
-    if (env.empty() && on_path)
-        query = xrandr_query_text();
-    return monitor_pin(env, on_path, query);
+    if (!env.empty())
+        return env;
+
+    const std::string xrandr = executable_path("xrandr");
+    if (xrandr.empty() || std::chrono::steady_clock::now() >= deadline)
+        return {};
+
+    const ProcessCapture captured = capture_process_output(xrandr, {xrandr, "--query"}, deadline);
+    if (unreaped_pid != nullptr)
+        *unreaped_pid = captured.unreaped_pid;
+    return monitor_pin("", true, captured.text);
 }
 
 bool same_output(const Output &output, const std::string &name, int x, int y, int width, int height)
@@ -144,15 +56,26 @@ DockController::DockController(UpQuickBar *bar)
 
 DockController::~DockController()
 {
+    reap_pin_child();
     if (!filter_installed_ || qApp == nullptr)
         return;
     qApp->removeNativeEventFilter(this);
     filter_installed_ = false;
 }
 
-bool DockController::start()
+void DockController::reap_pin_child()
 {
-    pin_ = startup_pin();
+    if (pin_child_ <= 0)
+        return;
+    if (reap_child_nowait(pin_child_))
+        pin_child_ = -1;
+}
+
+bool DockController::start(std::chrono::steady_clock::time_point process_start)
+{
+    int unreaped = -1;
+    pin_ = startup_pin(process_start, &unreaped);
+    pin_child_ = unreaped;
     auto *x11 = qApp->nativeInterface<QNativeInterface::QX11Application>();
     if (x11 == nullptr || x11->connection() == nullptr) {
         std::fprintf(stderr, "upquick: no xcb connection\n");
@@ -168,6 +91,7 @@ bool DockController::start()
 
 void DockController::apply()
 {
+    reap_pin_child();
     if (applying_) {
         apply_again_ = true;
         return;

@@ -11,6 +11,7 @@ SOURCES = \
     lock.cc \
     bar/strut.cc \
     bar/placement.cc \
+    bar/pin_query.cc \
     bar/bar.cc \
     bar/controller.cc \
     x11/atoms.cc \
@@ -19,6 +20,7 @@ HEADERS = \
     lock.h \
     bar/strut.h \
     bar/placement.h \
+    bar/pin_query.h \
     bar/bar.h \
     bar/controller.h \
     x11/atoms.h \
