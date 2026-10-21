@@ -1253,7 +1253,8 @@ bool JsRealm::State::take(const char *hook)
     const std::string message = exception_message(ctx, exc);
     if (!JS_IsUndefined(exc) && !JS_IsException(exc))
         JS_FreeValue(ctx, exc);
-    current.clear();
+    if (!in_draw || (hook != nullptr && std::strcmp(hook, "onDraw") == 0))
+        current.clear();
     std::string reason;
     if (interrupt_fired)
         reason = "interrupt";
