@@ -1,23 +1,27 @@
 # UpQuick
 
-UpQuick is the bar/shell for Up Linux. It opens X11 windows, animates them as they open and close, and hosts JavaScript plugins on drawing surfaces. A plugin asks the shell for a size and reads data sources the shell exposes. The shell owns the windows.
+UpQuick is the bar/shell for Up Linux. The shell opens the X11 windows and animates a popup open and closed. JavaScript plugins draw on a surface, ask the shell for a size, and read data the shell exposes.
 
-Omarchy plugins and Quickshell are the conceptual model. UpQuick does not load that QML.
+Omarchy and Quickshell are the conceptual model. This project does not load that QML.
 
-The Up tree at `/home/joseph/code/up` stays unchanged until a design says how to swap polybar out.
+The design is [docs/design.md](docs/design.md). It was written from the closed research issues. The Up tree at `/home/joseph/code/up` stays unchanged until PR 6 in that design.
 
 ## Issues
 
-Workflow labels: `state::ready`, `state::doing`, `state::review`, `state::done`. An issue in `state::done` is closed.
+All thirteen issues are closed. Each note is a comment on the issue. The workflow label on a finished issue is `state::done`.
 
-| Issue | Track |
+| Issue | Result |
 | --- | --- |
-| [#1](http://meriupol.local:8080/joseph/upquick/-/work_items/1) | X11 windows and open/close animation |
-| [#2](http://meriupol.local:8080/joseph/upquick/-/work_items/2) | Design. Starts after the research comments are in review |
-| [#3](http://meriupol.local:8080/joseph/upquick/-/work_items/3) | Survey of similar open source tools |
-| [#4](http://meriupol.local:8080/joseph/upquick/-/work_items/4) | Omarchy and Quickshell, translated to X11 and JavaScript |
-| [#5](http://meriupol.local:8080/joseph/upquick/-/work_items/5) | Security of plugins, sizing, and data sources |
-| [#6](http://meriupol.local:8080/joseph/upquick/-/work_items/6) | User interface concepts |
-| [#7](http://meriupol.local:8080/joseph/upquick/-/work_items/7) | Plugin contract: drawing, size requests, data sources |
-
-Research agents may open new issues when they find concrete gaps. Those issues start at `state::ready`.
+| [#1](http://meriupol.local:8080/joseph/upquick/-/work_items/1) | Window classes and the height animation |
+| [#2](http://meriupol.local:8080/joseph/upquick/-/work_items/2) | Shell design |
+| [#3](http://meriupol.local:8080/joseph/upquick/-/work_items/3) | Survey of similar tools |
+| [#4](http://meriupol.local:8080/joseph/upquick/-/work_items/4) | Omarchy concepts translated to X11 and JavaScript |
+| [#5](http://meriupol.local:8080/joseph/upquick/-/work_items/5) | Threat model |
+| [#6](http://meriupol.local:8080/joseph/upquick/-/work_items/6) | UI concepts |
+| [#7](http://meriupol.local:8080/joseph/upquick/-/work_items/7) | Plugin contract |
+| [#8](http://meriupol.local:8080/joseph/upquick/-/work_items/8) | Dismissal and handoff |
+| [#9](http://meriupol.local:8080/joseph/upquick/-/work_items/9) | Click and scroll map |
+| [#10](http://meriupol.local:8080/joseph/upquick/-/work_items/10) | Keyboard focus |
+| [#11](http://meriupol.local:8080/joseph/upquick/-/work_items/11) | QuickJS confinement |
+| [#12](http://meriupol.local:8080/joseph/upquick/-/work_items/12) | Loader boundary with up-plugin |
+| [#13](http://meriupol.local:8080/joseph/upquick/-/work_items/13) | Window, focus, and animation limits |
