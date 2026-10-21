@@ -4,7 +4,7 @@ CONFIG -= app_bundle
 TARGET = upquick
 TEMPLATE = app
 INCLUDEPATH += $$PWD
-LIBS += -lxcb -lxcb-randr
+LIBS += -lxcb -lxcb-randr -lpulse
 QMAKE_CXXFLAGS += -Wall -Wextra
 SOURCES = \
     main.cc \
@@ -12,8 +12,21 @@ SOURCES = \
     bar/strut.cc \
     bar/placement.cc \
     bar/pin_query.cc \
+    bar/layout.cc \
     bar/bar.cc \
     bar/controller.cc \
+    data/json.cc \
+    data/time.cc \
+    data/battery.cc \
+    data/cpu.cc \
+    data/memory.cc \
+    data/disk.cc \
+    data/network.cc \
+    data/volume.cc \
+    data/pulse.cc \
+    data/i3.cc \
+    data/theme.cc \
+    data/actions.cc \
     x11/atoms.cc \
     x11/outputs.cc
 HEADERS = \
@@ -21,7 +34,21 @@ HEADERS = \
     bar/strut.h \
     bar/placement.h \
     bar/pin_query.h \
+    bar/icons.h \
+    bar/layout.h \
     bar/bar.h \
     bar/controller.h \
+    data/json.h \
+    data/time.h \
+    data/battery.h \
+    data/cpu.h \
+    data/memory.h \
+    data/disk.h \
+    data/network.h \
+    data/volume.h \
+    data/pulse.h \
+    data/i3.h \
+    data/theme.h \
+    data/actions.h \
     x11/atoms.h \
     x11/outputs.h

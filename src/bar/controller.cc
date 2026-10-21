@@ -4,16 +4,21 @@
 #include "bar/pin_query.h"
 #include "bar/placement.h"
 #include "bar/strut.h"
+#include "data/pulse.h"
 #include "x11/outputs.h"
 
 #include <QtGui/qguiapplication_platform.h>
 #include <QApplication>
+#include <QTimer>
 
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 
+#include <poll.h>
 #include <xcb/randr.h>
 #include <xcb/xcb.h>
 
@@ -47,20 +52,78 @@ bool same_output(const Output &output, const std::string &name, int x, int y, in
         && output.height == height;
 }
 
+std::string property_string(xcb_connection_t *connection, xcb_window_t root, xcb_atom_t atom)
+{
+    if (connection == nullptr || root == XCB_NONE || atom == XCB_ATOM_NONE)
+        return {};
+    xcb_get_property_cookie_t cookie =
+        xcb_get_property(connection, 0, root, atom, XCB_GET_PROPERTY_TYPE_ANY, 0, 1024);
+    xcb_get_property_reply_t *reply = xcb_get_property_reply(connection, cookie, nullptr);
+    if (reply == nullptr)
+        return {};
+    std::string path;
+    const int length = xcb_get_property_value_length(reply);
+    if (length > 0) {
+        const char *value = static_cast<const char *>(xcb_get_property_value(reply));
+        path.assign(value, value + length);
+        while (!path.empty() && (path.back() == '\0' || path.back() == '\n'))
+            path.pop_back();
+    }
+    std::free(reply);
+    return path;
+}
+
+// The socket path is not a snapshot field. Reading the atom does not connect.
+std::string i3_socket_path(xcb_connection_t *connection, xcb_window_t root)
+{
+    std::string path;
+    if (connection != nullptr && root != XCB_NONE) {
+        const char *name = "I3_SOCKET_PATH";
+        xcb_intern_atom_cookie_t cookie =
+            xcb_intern_atom(connection, 1, static_cast<std::uint16_t>(std::strlen(name)), name);
+        xcb_intern_atom_reply_t *atom = xcb_intern_atom_reply(connection, cookie, nullptr);
+        if (atom != nullptr) {
+            path = property_string(connection, root, atom->atom);
+            std::free(atom);
+        }
+    }
+    if (!path.empty())
+        return path;
+    const char *env = std::getenv("I3_SOCKET_PATH");
+    if (env == nullptr)
+        return {};
+    return env;
+}
+
 } // namespace
 
 DockController::DockController(UpQuickBar *bar)
     : bar_(bar)
+    , pulse_(new PulseVolume)
 {
+    if (bar_ != nullptr)
+        bar_->set_actions(this);
 }
 
 DockController::~DockController()
 {
+    stop_timers();
     reap_pin_child();
+    i3_.close();
+    delete pulse_;
+    pulse_ = nullptr;
     if (!filter_installed_ || qApp == nullptr)
         return;
     qApp->removeNativeEventFilter(this);
     filter_installed_ = false;
+}
+
+void DockController::stop_timers()
+{
+    for (QTimer *timer : timers_)
+        delete timer;
+    timers_.clear();
+    timers_started_ = false;
 }
 
 void DockController::reap_pin_child()
@@ -85,8 +148,196 @@ bool DockController::start(std::chrono::steady_clock::time_point process_start)
         qApp->installNativeEventFilter(this);
         filter_installed_ = true;
     }
+    load_samples();
     apply();
+    if (pulse_ != nullptr)
+        pulse_->start();
+    try_i3();
+    start_timers();
     return true;
+}
+
+void DockController::load_samples()
+{
+    theme_ = default_theme(1);
+    volume_ = volume_pending(++volume_seq_);
+    i3_snapshot_ = i3_pending(++i3_seq_);
+    sample_time();
+    sample_cpu_memory();
+    sample_network();
+    sample_battery();
+    sample_disk();
+}
+
+void DockController::publish()
+{
+    if (bar_ == nullptr)
+        return;
+    BarFacts facts;
+    facts.time = time_;
+    facts.battery = battery_;
+    facts.cpu = cpu_;
+    facts.memory = memory_;
+    facts.disk = disk_;
+    facts.network = network_;
+    facts.volume = volume_;
+    facts.i3 = i3_snapshot_;
+    facts.theme = theme_;
+    facts.weather_available = false;
+    bar_->set_row(build_bar_row(facts));
+}
+
+void DockController::sample_time()
+{
+    time_ = time_now(++time_seq_);
+    actions_.reap();
+    publish();
+}
+
+void DockController::sample_cpu_memory()
+{
+    const CpuTimes times = read_cpu_times();
+    if (times.ok) {
+        if (have_cpu_times_)
+            cpu_ = cpu_from_percent(cpu_percent_delta(cpu_times_, times), ++cpu_seq_);
+        else
+            cpu_ = cpu_from_percent(0, ++cpu_seq_);
+        cpu_times_ = times;
+        have_cpu_times_ = true;
+    }
+    memory_ = read_memory(++memory_seq_);
+    publish();
+}
+
+void DockController::sample_network()
+{
+    network_ = read_network(++network_seq_);
+    publish();
+}
+
+void DockController::sample_battery()
+{
+    battery_ = read_battery(++battery_seq_);
+    publish();
+}
+
+void DockController::sample_disk()
+{
+    disk_ = read_disk(++disk_seq_);
+    publish();
+}
+
+void DockController::note_i3()
+{
+    if (i3_.phase() == I3Phase::Up) {
+        I3Snapshot snapshot;
+        snapshot.seq = ++i3_seq_;
+        snapshot.available = true;
+        snapshot.mode = i3_.mode().empty() ? "default" : i3_.mode();
+        snapshot.workspaces = i3_.workspaces();
+        i3_snapshot_ = snapshot;
+        return;
+    }
+    if (i3_.phase() == I3Phase::Down)
+        i3_snapshot_ = i3_down(++i3_seq_);
+}
+
+void DockController::poll_inputs()
+{
+    if (pulse_ != nullptr) {
+        pulse_->iterate();
+        if (pulse_->generation() != pulse_generation_) {
+            pulse_generation_ = pulse_->generation();
+            if (pulse_->pending())
+                volume_ = volume_pending(++volume_seq_);
+            else
+                volume_ = volume_snapshot(pulse_->sink(), ++volume_seq_);
+            publish();
+        }
+    }
+    if (i3_.fd() >= 0) {
+        pollfd wait{};
+        wait.fd = i3_.fd();
+        wait.events = POLLIN;
+        if (poll(&wait, 1, 0) > 0)
+            i3_.on_readable();
+    }
+    if (i3_.generation() != i3_generation_) {
+        i3_generation_ = i3_.generation();
+        note_i3();
+        publish();
+    }
+}
+
+void DockController::try_i3()
+{
+    if (i3_.fd() >= 0 || qApp == nullptr)
+        return;
+    auto *x11 = qApp->nativeInterface<QNativeInterface::QX11Application>();
+    xcb_connection_t *connection = x11 == nullptr ? nullptr : x11->connection();
+    const xcb_window_t root = connection == nullptr
+        ? XCB_NONE
+        : root_window(connection, screen_number_from_display(std::getenv("DISPLAY")));
+    const std::string path = i3_socket_path(connection, root);
+    if (path.empty())
+        return;
+    i3_.connect_path(path);
+}
+
+void DockController::start_timers()
+{
+    if (timers_started_ || bar_ == nullptr)
+        return;
+    timers_started_ = true;
+    auto every = [this](int ms, void (DockController::*method)()) {
+        auto *timer = new QTimer(bar_);
+        timer->setTimerType(Qt::CoarseTimer);
+        timer->setInterval(ms);
+        QObject::connect(timer, &QTimer::timeout, bar_, [this, method]() { (this->*method)(); });
+        timer->start();
+        timers_.push_back(timer);
+    };
+    every(1000, &DockController::sample_time);
+    every(5000, &DockController::sample_cpu_memory);
+    every(10000, &DockController::sample_network);
+    every(30000, &DockController::sample_battery);
+    every(60000, &DockController::sample_disk);
+    every(100, &DockController::poll_inputs);
+    every(5000, &DockController::try_i3);
+}
+
+void DockController::run_command(const std::string &id)
+{
+    actions_.run(id, passwd_home());
+}
+
+void DockController::focus_workspace(const std::string &name)
+{
+    i3_.focus(name);
+}
+
+void DockController::scroll_workspace(int direction)
+{
+    if (!i3_snapshot_.available)
+        return;
+    const std::string name = workspace_scroll_name(i3_snapshot_.workspaces, direction);
+    if (!name.empty())
+        i3_.focus(name);
+}
+
+void DockController::scroll_volume(int direction)
+{
+    if (pulse_ == nullptr || direction == 0)
+        return;
+    VolumeSink sink = pulse_->sink();
+    if (!sink.present)
+        return;
+    volume_change(&sink, direction > 0 ? 5 : -5);
+    pulse_->set_local(sink);
+    pulse_->apply(sink);
+    volume_ = volume_snapshot(sink, ++volume_seq_);
+    pulse_generation_ = pulse_->generation();
+    publish();
 }
 
 void DockController::apply()

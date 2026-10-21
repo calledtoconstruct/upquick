@@ -1,0 +1,406 @@
+#include "data/i3.h"
+
+#include "data/json.h"
+
+#include <algorithm>
+#include <cerrno>
+#include <cstring>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+namespace {
+
+constexpr std::uint32_t kCommand = 0;
+constexpr std::uint32_t kGetWorkspaces = 1;
+constexpr std::uint32_t kSubscribe = 2;
+constexpr std::uint32_t kGetBindingState = 12;
+
+void append_u32(std::string *out, std::uint32_t value)
+{
+    out->push_back(static_cast<char>(value & 0xffu));
+    out->push_back(static_cast<char>((value >> 8) & 0xffu));
+    out->push_back(static_cast<char>((value >> 16) & 0xffu));
+    out->push_back(static_cast<char>((value >> 24) & 0xffu));
+}
+
+std::uint32_t read_u32(const std::string &bytes, std::size_t offset)
+{
+    const auto b0 = static_cast<unsigned char>(bytes[offset]);
+    const auto b1 = static_cast<unsigned char>(bytes[offset + 1]);
+    const auto b2 = static_cast<unsigned char>(bytes[offset + 2]);
+    const auto b3 = static_cast<unsigned char>(bytes[offset + 3]);
+    return static_cast<std::uint32_t>(b0) | (static_cast<std::uint32_t>(b1) << 8)
+        | (static_cast<std::uint32_t>(b2) << 16) | (static_cast<std::uint32_t>(b3) << 24);
+}
+
+std::string quote_i3(const std::string &name)
+{
+    std::string out = "\"";
+    for (unsigned char c : name) {
+        if (c == '\\' || c == '"')
+            out.push_back('\\');
+        out.push_back(static_cast<char>(c));
+    }
+    out.push_back('"');
+    return out;
+}
+
+} // namespace
+
+I3Snapshot i3_pending(std::uint64_t seq)
+{
+    I3Snapshot snapshot;
+    snapshot.seq = seq;
+    snapshot.available = false;
+    snapshot.reason = "pending";
+    return snapshot;
+}
+
+I3Snapshot i3_down(std::uint64_t seq)
+{
+    I3Snapshot snapshot;
+    snapshot.seq = seq;
+    snapshot.available = false;
+    snapshot.reason = "unavailable";
+    return snapshot;
+}
+
+std::string i3_json(const I3Snapshot &snapshot)
+{
+    if (!snapshot.available)
+        return json_unavailable("i3", snapshot.seq, snapshot.reason.c_str());
+    JsonWriter writer;
+    writer.begin_object();
+    writer.key("source");
+    writer.string("i3");
+    writer.key("seq");
+    writer.integer(static_cast<long long>(snapshot.seq));
+    writer.key("available");
+    writer.boolean(true);
+    writer.key("mode");
+    writer.string(snapshot.mode);
+    writer.key("workspaces");
+    writer.begin_array();
+    for (const I3Workspace &workspace : snapshot.workspaces) {
+        writer.begin_object();
+        writer.key("name");
+        writer.string(workspace.name);
+        writer.key("index");
+        writer.integer(workspace.index);
+        writer.key("focused");
+        writer.boolean(workspace.focused);
+        writer.key("visible");
+        writer.boolean(workspace.visible);
+        writer.key("urgent");
+        writer.boolean(workspace.urgent);
+        writer.end_object();
+    }
+    writer.end_array();
+    writer.end_object();
+    return writer.str();
+}
+
+bool i3_parse_workspaces(const std::string &payload, std::vector<I3Workspace> *workspaces)
+{
+    if (workspaces == nullptr)
+        return false;
+    JsonValue root;
+    if (!json_parse(payload, &root) || root.type != JsonValue::Type::Array)
+        return false;
+    std::vector<I3Workspace> parsed;
+    for (const JsonValue &item : root.array) {
+        if (item.type != JsonValue::Type::Object)
+            continue;
+        const JsonValue *num = item.find("num");
+        const JsonValue *name = item.find("name");
+        if (num == nullptr || name == nullptr || num->type != JsonValue::Type::Number
+            || name->type != JsonValue::Type::String)
+            continue;
+        I3Workspace workspace;
+        workspace.index = num->as_int(0);
+        workspace.name = name->text;
+        if (const JsonValue *focused = item.find("focused"))
+            workspace.focused = focused->as_bool(false);
+        if (const JsonValue *visible = item.find("visible"))
+            workspace.visible = visible->as_bool(false);
+        if (const JsonValue *urgent = item.find("urgent"))
+            workspace.urgent = urgent->as_bool(false);
+        parsed.push_back(std::move(workspace));
+    }
+    *workspaces = std::move(parsed);
+    return true;
+}
+
+bool i3_parse_string_field(const std::string &payload, const char *key, std::string *value)
+{
+    if (key == nullptr || value == nullptr)
+        return false;
+    JsonValue root;
+    if (!json_parse(payload, &root) || root.type != JsonValue::Type::Object)
+        return false;
+    const JsonValue *field = root.find(key);
+    if (field == nullptr || field->type != JsonValue::Type::String)
+        return false;
+    *value = field->text;
+    return true;
+}
+
+std::vector<I3Workspace> workspaces_by_index(std::vector<I3Workspace> workspaces)
+{
+    std::stable_sort(workspaces.begin(), workspaces.end(),
+                     [](const I3Workspace &left, const I3Workspace &right) {
+                         return left.index < right.index;
+                     });
+    return workspaces;
+}
+
+std::string workspace_scroll_name(const std::vector<I3Workspace> &workspaces, int direction)
+{
+    if (workspaces.empty() || direction == 0)
+        return {};
+    const std::vector<I3Workspace> ordered = workspaces_by_index(workspaces);
+    int focused = -1;
+    for (int i = 0; i < static_cast<int>(ordered.size()); ++i) {
+        if (ordered[static_cast<std::size_t>(i)].focused)
+            focused = i;
+    }
+    int next = 0;
+    const int count = static_cast<int>(ordered.size());
+    if (focused < 0)
+        next = direction > 0 ? 0 : count - 1;
+    else if (direction > 0)
+        next = (focused + 1) % count;
+    else
+        next = (focused - 1 + count) % count;
+    return ordered[static_cast<std::size_t>(next)].name;
+}
+
+std::string workspace_command(const std::string &name)
+{
+    return "workspace " + quote_i3(name);
+}
+
+std::string i3_encode(std::uint32_t type, const std::string &payload)
+{
+    std::string out = "i3-ipc";
+    append_u32(&out, static_cast<std::uint32_t>(payload.size()));
+    append_u32(&out, type);
+    out += payload;
+    return out;
+}
+
+void I3Framer::append(const char *data, std::size_t size)
+{
+    if (failed_ || data == nullptr || size == 0)
+        return;
+    buffer_.append(data, size);
+    if (buffer_.size() > 2u * 1024u * 1024u) {
+        failed_ = true;
+        buffer_.clear();
+    }
+}
+
+bool I3Framer::next(std::uint32_t *type, std::string *payload)
+{
+    if (failed_ || type == nullptr || payload == nullptr)
+        return false;
+    constexpr std::size_t kHeader = 14;
+    if (buffer_.size() < kHeader)
+        return false;
+    if (buffer_.compare(0, 6, "i3-ipc") != 0) {
+        failed_ = true;
+        buffer_.clear();
+        return false;
+    }
+    const std::uint32_t length = read_u32(buffer_, 6);
+    const std::uint32_t kind = read_u32(buffer_, 10);
+    if (length > (1u << 20)) {
+        failed_ = true;
+        buffer_.clear();
+        return false;
+    }
+    if (buffer_.size() < kHeader + length)
+        return false;
+    *type = kind;
+    payload->assign(buffer_, kHeader, length);
+    buffer_.erase(0, kHeader + length);
+    return true;
+}
+
+bool I3Framer::failed() const
+{
+    return failed_;
+}
+
+bool I3Client::send_all(const std::string &bytes)
+{
+    if (fd_ < 0)
+        return false;
+    std::size_t sent = 0;
+    while (sent < bytes.size()) {
+        const ssize_t n = ::write(fd_, bytes.data() + sent, bytes.size() - sent);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                pollfd wait{};
+                wait.fd = fd_;
+                wait.events = POLLOUT;
+                if (poll(&wait, 1, 50) <= 0)
+                    return false;
+                continue;
+            }
+            return false;
+        }
+        if (n == 0)
+            return false;
+        sent += static_cast<std::size_t>(n);
+    }
+    return true;
+}
+
+bool I3Client::connect_path(const std::string &path)
+{
+    close();
+    phase_ = I3Phase::Pending;
+    if (path.empty() || path.size() >= sizeof(sockaddr_un::sun_path))
+        return false;
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return false;
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::memcpy(addr.sun_path, path.c_str(), path.size());
+    if (::connect(fd, reinterpret_cast<sockaddr *>(&addr), sizeof addr) != 0) {
+        ::close(fd);
+        return false;
+    }
+    const int flags = ::fcntl(fd, F_GETFL, 0);
+    if (flags >= 0)
+        ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    fd_ = fd;
+    const std::string subscribe = i3_encode(kSubscribe, "[\"workspace\",\"mode\"]");
+    if (!send_all(subscribe) || !send_all(i3_encode(kGetWorkspaces, ""))
+        || !send_all(i3_encode(kGetBindingState, ""))) {
+        close();
+        return false;
+    }
+    return true;
+}
+
+void I3Client::close()
+{
+    if (fd_ >= 0) {
+        ::close(fd_);
+        fd_ = -1;
+    }
+    framer_ = I3Framer();
+    if (ever_up_)
+        phase_ = I3Phase::Down;
+}
+
+int I3Client::fd() const
+{
+    return fd_;
+}
+
+void I3Client::handle(std::uint32_t type, const std::string &payload)
+{
+    const std::uint32_t kind = type & 0x7fffffffu;
+    if (kind == kGetWorkspaces) {
+        std::vector<I3Workspace> workspaces;
+        if (!i3_parse_workspaces(payload, &workspaces))
+            return;
+        workspaces_ = std::move(workspaces);
+        phase_ = I3Phase::Up;
+        ever_up_ = true;
+        ++generation_;
+        return;
+    }
+    if (kind == kGetBindingState) {
+        std::string mode;
+        if (!i3_parse_string_field(payload, "name", &mode))
+            return;
+        mode_ = mode;
+        ++generation_;
+        return;
+    }
+    if (kind == kSubscribe) {
+        std::string mode;
+        if (!i3_parse_string_field(payload, "change", &mode))
+            return;
+        mode_ = mode;
+        ++generation_;
+        return;
+    }
+    if (kind == kCommand) {
+        std::string change;
+        if (i3_parse_string_field(payload, "change", &change))
+            send_all(i3_encode(kGetWorkspaces, ""));
+    }
+}
+
+void I3Client::on_readable()
+{
+    if (fd_ < 0)
+        return;
+    char buf[4096];
+    while (true) {
+        const ssize_t n = ::read(fd_, buf, sizeof buf);
+        if (n > 0) {
+            framer_.append(buf, static_cast<std::size_t>(n));
+            continue;
+        }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            break;
+        const bool was_up = ever_up_;
+        close();
+        if (was_up)
+            ++generation_;
+        return;
+    }
+    std::uint32_t type = 0;
+    std::string payload;
+    while (framer_.next(&type, &payload))
+        handle(type, payload);
+    if (framer_.failed()) {
+        const bool was_up = ever_up_;
+        close();
+        if (was_up)
+            ++generation_;
+    }
+}
+
+bool I3Client::focus(const std::string &name)
+{
+    if (fd_ < 0 || name.empty())
+        return false;
+    return send_all(i3_encode(kCommand, workspace_command(name)));
+}
+
+I3Phase I3Client::phase() const
+{
+    return phase_;
+}
+
+const std::string &I3Client::mode() const
+{
+    return mode_;
+}
+
+const std::vector<I3Workspace> &I3Client::workspaces() const
+{
+    return workspaces_;
+}
+
+std::uint64_t I3Client::generation() const
+{
+    return generation_;
+}

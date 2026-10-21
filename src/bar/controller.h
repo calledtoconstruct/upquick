@@ -1,14 +1,21 @@
 #pragma once
 
+#include "bar/layout.h"
+#include "data/actions.h"
+
 #include <QAbstractNativeEventFilter>
 #include <QByteArray>
 
 #include <chrono>
+#include <cstdint>
 #include <string>
+#include <vector>
 
+class QTimer;
 class UpQuickBar;
+class PulseVolume;
 
-class DockController : public QAbstractNativeEventFilter {
+class DockController : public QAbstractNativeEventFilter, public BarActions {
 public:
     explicit DockController(UpQuickBar *bar);
     ~DockController() override;
@@ -20,10 +27,27 @@ public:
 
     bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *result) override;
 
+    void run_command(const std::string &id) override;
+    void focus_workspace(const std::string &name) override;
+    void scroll_workspace(int direction) override;
+    void scroll_volume(int direction) override;
+
 private:
     void apply();
     void apply_pass();
     void reap_pin_child();
+    void load_samples();
+    void publish();
+    void sample_time();
+    void sample_cpu_memory();
+    void sample_network();
+    void sample_battery();
+    void sample_disk();
+    void poll_inputs();
+    void try_i3();
+    void note_i3();
+    void start_timers();
+    void stop_timers();
 
     UpQuickBar *bar_ = nullptr;
     std::string pin_;
@@ -40,4 +64,32 @@ private:
     int y_ = 0;
     int width_ = 0;
     int height_ = 0;
+
+    ActionRunner actions_;
+    PulseVolume *pulse_ = nullptr;
+    I3Client i3_;
+    std::vector<QTimer *> timers_;
+    bool timers_started_ = false;
+
+    TimeSnapshot time_;
+    BatterySnapshot battery_;
+    CpuSnapshot cpu_;
+    CpuTimes cpu_times_;
+    bool have_cpu_times_ = false;
+    MemorySnapshot memory_;
+    DiskSnapshot disk_;
+    NetworkSnapshot network_;
+    VolumeSnapshot volume_;
+    I3Snapshot i3_snapshot_;
+    ThemeSnapshot theme_;
+    std::uint64_t time_seq_ = 0;
+    std::uint64_t battery_seq_ = 0;
+    std::uint64_t cpu_seq_ = 0;
+    std::uint64_t memory_seq_ = 0;
+    std::uint64_t disk_seq_ = 0;
+    std::uint64_t network_seq_ = 0;
+    std::uint64_t volume_seq_ = 0;
+    std::uint64_t i3_seq_ = 0;
+    std::uint64_t pulse_generation_ = 0;
+    std::uint64_t i3_generation_ = 0;
 };

@@ -1,0 +1,76 @@
+#pragma once
+
+#include "bar/icons.h"
+#include "bar/strut.h"
+#include "data/battery.h"
+#include "data/cpu.h"
+#include "data/disk.h"
+#include "data/i3.h"
+#include "data/memory.h"
+#include "data/network.h"
+#include "data/theme.h"
+#include "data/time.h"
+#include "data/volume.h"
+
+#include <string>
+#include <vector>
+
+// One painted cell. workspace_name is for the click, not the painted label.
+struct ModuleView {
+    std::string id;
+    std::string icon;
+    std::string text;
+    std::string icon_color;
+    std::string text_color;
+    std::string background;
+    std::string workspace_name;
+    int workspace_index = 0;
+};
+
+struct BarRow {
+    std::vector<ModuleView> left;
+    std::vector<ModuleView> right;
+    std::string separator = kSeparator;
+    std::string separator_color = kThemeAccent;
+    std::string background = kThemeBackground;
+    std::string foreground = kThemeForeground;
+    std::string accent = kThemeAccent;
+    std::string urgent = kThemeUrgent;
+    std::string font_family = kThemeFont;
+    std::string icon_font_family = kThemeIconFont;
+    int font_px = kThemeFontPx;
+    int height = kBarHeightPx;
+};
+
+struct BarFacts {
+    TimeSnapshot time;
+    BatterySnapshot battery;
+    CpuSnapshot cpu;
+    MemorySnapshot memory;
+    DiskSnapshot disk;
+    NetworkSnapshot network;
+    VolumeSnapshot volume;
+    I3Snapshot i3;
+    ThemeSnapshot theme;
+    bool weather_available = false;
+    std::string weather_text;
+};
+
+struct ClickResult {
+    bool command = false;
+    std::string id;
+};
+
+// The dock calls these. Card modules do nothing while no plugin is loaded.
+class BarActions {
+public:
+    virtual ~BarActions() = default;
+    virtual void run_command(const std::string &id) = 0;
+    virtual void focus_workspace(const std::string &name) = 0;
+    virtual void scroll_workspace(int direction) = 0;
+    virtual void scroll_volume(int direction) = 0;
+};
+
+std::string weather_label(bool available, const std::string &text);
+BarRow build_bar_row(const BarFacts &facts);
+ClickResult module_click(const std::string &id);

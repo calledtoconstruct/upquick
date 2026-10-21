@@ -1,0 +1,492 @@
+#include "bar/icons.h"
+#include "bar/layout.h"
+#include "data/actions.h"
+#include "data/battery.h"
+#include "data/cpu.h"
+#include "data/disk.h"
+#include "data/i3.h"
+#include "data/memory.h"
+#include "data/network.h"
+#include "data/theme.h"
+#include "data/time.h"
+#include "data/volume.h"
+
+#include <cstdio>
+#include <string>
+#include <vector>
+
+namespace {
+
+int g_failures = 0;
+
+void fail(int line, const char *text)
+{
+    std::fprintf(stderr, "fail row_test.cc:%d: %s\n", line, text);
+    ++g_failures;
+}
+
+void expect(bool condition, const char *text, int line)
+{
+    if (!condition)
+        fail(line, text);
+}
+
+void expect_int(int actual, int wanted, const char *text, int line)
+{
+    if (actual == wanted)
+        return;
+    std::fprintf(stderr, "fail row_test.cc:%d: %s actual=%d wanted=%d\n", line, text, actual, wanted);
+    ++g_failures;
+}
+
+void expect_str(const std::string &actual, const std::string &wanted, const char *text, int line)
+{
+    if (actual == wanted)
+        return;
+    std::fprintf(stderr, "fail row_test.cc:%d: %s actual=\"%s\" wanted=\"%s\"\n", line, text,
+                 actual.c_str(), wanted.c_str());
+    ++g_failures;
+}
+
+const ModuleView *find_id(const std::vector<ModuleView> &modules, const std::string &id)
+{
+    for (const ModuleView &module : modules) {
+        if (module.id == id)
+            return &module;
+    }
+    return nullptr;
+}
+
+std::vector<std::string> ids_of(const std::vector<ModuleView> &modules)
+{
+    std::vector<std::string> ids;
+    for (const ModuleView &module : modules)
+        ids.push_back(module.id);
+    return ids;
+}
+
+std::vector<std::string> texts_of(const std::vector<ModuleView> &modules, const std::string &id)
+{
+    std::vector<std::string> texts;
+    for (const ModuleView &module : modules) {
+        if (module.id == id)
+            texts.push_back(module.text);
+    }
+    return texts;
+}
+
+void expect_ids(const std::vector<std::string> &actual, const std::vector<std::string> &wanted,
+                const char *text, int line)
+{
+    if (actual == wanted)
+        return;
+    std::fprintf(stderr, "fail row_test.cc:%d: %s\n", line, text);
+    ++g_failures;
+}
+
+void check_labels()
+{
+    CpuSnapshot cpu = cpu_from_percent(7, 1);
+    expect_str(cpu_label(cpu), " 7%", "cpu width 2", __LINE__);
+    cpu = cpu_from_percent(42, 2);
+    expect_str(cpu_label(cpu), "42%", "cpu 42", __LINE__);
+    cpu = cpu_from_percent(100, 3);
+    expect_str(cpu_label(cpu), "100%", "cpu 100", __LINE__);
+    expect_str(cpu_json(cpu), "{\"source\":\"cpu\",\"seq\":3,\"available\":true,\"percent\":100}",
+               "cpu json", __LINE__);
+
+    CpuTimes previous;
+    previous.ok = true;
+    previous.idle = 100;
+    previous.total = 100;
+    CpuTimes next = previous;
+    next.idle = 150;
+    next.total = 200;
+    expect_int(cpu_percent_delta(previous, next), 50, "cpu delta", __LINE__);
+
+    const MemorySnapshot memory = memory_from_kib(8ull * 1024ull * 1024ull, 6815744ull, 1);
+    expect_str(memory.text, "1.50 GiB", "memory gib", __LINE__);
+    expect_int(memory.percent, 18, "memory percent", __LINE__);
+    expect_str(memory_label(memory), "1.50 GiB", "memory label", __LINE__);
+    expect_str(memory_json(memory),
+               "{\"source\":\"memory\",\"seq\":1,\"available\":true,\"percent\":18,\"text\":\"1.50 GiB\"}",
+               "memory json", __LINE__);
+    expect_str(memory_used_text(100ull * 1024ull), "100 MiB", "memory mib", __LINE__);
+
+    DiskSpace space;
+    space.ok = true;
+    space.total = 200;
+    space.free = 50;
+    const DiskSnapshot disk = disk_from_space(space, 1);
+    expect_int(disk.free_percent, 25, "disk free", __LINE__);
+    expect_str(disk_label(disk), "25%", "disk label", __LINE__);
+    const std::string disk_text = disk_json(disk);
+    expect_str(disk_text, "{\"source\":\"disk\",\"seq\":1,\"available\":true,\"freePercent\":25}",
+               "disk json", __LINE__);
+    expect(disk_text.find("path") == std::string::npos, "disk json has no path key", __LINE__);
+    expect(disk_text.find('/') == std::string::npos, "disk json has no path", __LINE__);
+
+    WirelessReading down;
+    const NetworkSnapshot disconnected = network_from_reading(down, 1);
+    expect_str(network_label(disconnected), "down", "network down", __LINE__);
+    expect(network_label_urgent(disconnected), "down is urgent", __LINE__);
+    expect_str(network_json(disconnected),
+               "{\"source\":\"network\",\"seq\":1,\"available\":true,\"up\":false,\"signal\":null}",
+               "network down json", __LINE__);
+    expect(network_json(disconnected).find("interface") == std::string::npos, "no interface", __LINE__);
+
+    WirelessReading up;
+    up.up = true;
+    up.signal_known = true;
+    up.signal = 80;
+    const NetworkSnapshot connected = network_from_reading(up, 2);
+    expect_str(network_label(connected), "80%", "network signal", __LINE__);
+    expect(!network_label_urgent(connected), "signal is not urgent", __LINE__);
+}
+
+void check_battery()
+{
+    BatteryReading low;
+    low.present = true;
+    low.percent = 15;
+    low.state = BatteryState::Discharging;
+    const BatterySnapshot discharging = battery_from_reading(low, 1);
+    expect(discharging.available, "battery present", __LINE__);
+    expect(discharging.low, "15 discharging is low", __LINE__);
+    expect(battery_label_urgent(discharging), "low label is urgent", __LINE__);
+    expect_str(battery_label(discharging), "! 15%", "urgent battery form", __LINE__);
+    expect_str(battery_json(discharging),
+               "{\"source\":\"battery\",\"seq\":1,\"available\":true,\"percent\":15,\"charging\":false,"
+               "\"state\":\"discharging\",\"low\":true}",
+               "battery json", __LINE__);
+    expect(battery_json(discharging).find("BAT") == std::string::npos, "no battery name", __LINE__);
+
+    low.state = BatteryState::Charging;
+    const BatterySnapshot charging = battery_from_reading(low, 2);
+    expect(!charging.low, "charging 15 is not low", __LINE__);
+    expect_str(battery_label(charging), "15%", "charging label", __LINE__);
+    expect(!battery_label_urgent(charging), "charging is not urgent", __LINE__);
+
+    low.state = BatteryState::Discharging;
+    low.percent = 16;
+    expect(!battery_from_reading(low, 3).low, "16 is not low", __LINE__);
+
+    const BatterySnapshot missing = battery_missing(4);
+    expect(!missing.available, "missing battery is not available", __LINE__);
+    expect_str(battery_json(missing),
+               "{\"source\":\"battery\",\"seq\":4,\"available\":false,\"reason\":\"missing\"}",
+               "missing battery json", __LINE__);
+}
+
+void check_volume()
+{
+    VolumeSink sink;
+    sink.present = true;
+    sink.percent = 40;
+    sink.muted = false;
+    volume_change(&sink, 5);
+    expect_int(sink.percent, 45, "volume step 5", __LINE__);
+    expect(!sink.muted, "step does not mute", __LINE__);
+
+    sink.percent = 98;
+    volume_change(&sink, 5);
+    expect_int(sink.percent, 100, "volume clamps at 100", __LINE__);
+    volume_change(&sink, 5);
+    expect_int(sink.percent, 100, "volume stays at 100", __LINE__);
+
+    sink.percent = 3;
+    volume_change(&sink, -5);
+    expect_int(sink.percent, 0, "volume clamps at 0", __LINE__);
+    volume_change(&sink, -5);
+    expect_int(sink.percent, 0, "volume stays at 0", __LINE__);
+
+    volume_toggle_mute(&sink);
+    expect(sink.muted, "mute toggles on", __LINE__);
+    expect_int(sink.percent, 0, "mute keeps the level", __LINE__);
+    volume_toggle_mute(&sink);
+    expect(!sink.muted, "mute toggles off", __LINE__);
+
+    sink.percent = 40;
+    sink.muted = true;
+    const VolumeSnapshot muted = volume_snapshot(sink, 2);
+    expect_str(volume_label(muted), "Muted", "muted label", __LINE__);
+    expect(volume_label_urgent(muted), "muted is urgent", __LINE__);
+    const std::string muted_json = volume_json(muted);
+    expect_str(muted_json, "{\"source\":\"volume\",\"seq\":2,\"available\":true,\"percent\":40,\"muted\":true}",
+               "muted json", __LINE__);
+    expect(muted_json.find("name") == std::string::npos, "volume json has no sink name", __LINE__);
+    expect(muted_json.find("sink") == std::string::npos, "volume json has no sink", __LINE__);
+
+    VolumeSink missing;
+    volume_change(&missing, 5);
+    volume_toggle_mute(&missing);
+    expect(!missing.present, "missing sink stays missing", __LINE__);
+    expect_int(missing.percent, 0, "missing sink does not gain a level", __LINE__);
+    const VolumeSnapshot unavailable = volume_snapshot(missing, 1);
+    expect(!unavailable.available, "missing sink is not available", __LINE__);
+    expect_str(volume_json(unavailable),
+               "{\"source\":\"volume\",\"seq\":1,\"available\":false,\"reason\":\"unavailable\"}",
+               "missing sink json", __LINE__);
+}
+
+void check_commands()
+{
+    const std::string home = "/home/user";
+    const std::vector<std::string> menu = command_argv("system-menu", home);
+    const std::vector<std::string> monitor = command_argv("system-monitor", home);
+    const std::vector<std::string> disk = command_argv("disk-usage", home);
+    const std::vector<std::string> wifi = command_argv("wifi", home);
+    expect(menu == std::vector<std::string>{"/usr/local/share/up/configs/scripts/system-menu.sh"},
+           "system-menu argv", __LINE__);
+    expect(monitor
+               == std::vector<std::string>{"dex",
+                                            "/home/user/.local/share/applications/system-monitor.desktop"},
+           "system-monitor argv", __LINE__);
+    expect(disk == std::vector<std::string>{"alacritty", "-e", "ncdu", "/home/user"}, "disk-usage argv",
+           __LINE__);
+    expect(wifi
+               == std::vector<std::string>{"dex", "/home/user/.local/share/applications/wifi-controls.desktop"},
+           "wifi argv", __LINE__);
+    expect(command_argv("volume-up", home).empty(), "volume-up is not a spawn", __LINE__);
+    expect(argv_uses_shell({"/bin/sh", "-c", "true"}), "shell argv is recognized", __LINE__);
+
+    const std::vector<std::vector<std::string>> all = {menu, monitor, disk, wifi};
+    for (const std::vector<std::string> &argv : all)
+        expect(!argv_uses_shell(argv), "command argv has no sh and no -c", __LINE__);
+
+    int hooks = 0;
+    ActionRunner runner;
+    runner.hook_user = &hooks;
+    runner.hook = [](const std::vector<std::string> &, void *user) {
+        *static_cast<int *>(user) += 1;
+    };
+    expect(runner.run("system-menu", home), "record menu", __LINE__);
+    expect(runner.run("system-monitor", home), "record monitor", __LINE__);
+    expect(runner.run("disk-usage", home), "record disk", __LINE__);
+    expect(runner.run("wifi", home), "record wifi", __LINE__);
+    expect(!runner.run("volume-up", home), "volume-up records nothing", __LINE__);
+    expect_int(hooks, 4, "four recorded spawns", __LINE__);
+    expect_int(runner.posix_spawns, 0, "hook does not posix_spawn", __LINE__);
+    expect(runner.recorded.size() == 4, "four argv records", __LINE__);
+    if (runner.recorded.size() == 4) {
+        expect(runner.recorded[0] == menu, "recorded menu", __LINE__);
+        expect(runner.recorded[1] == monitor, "recorded monitor", __LINE__);
+        expect(runner.recorded[2] == disk, "recorded disk", __LINE__);
+        expect(runner.recorded[3] == wifi, "recorded wifi", __LINE__);
+    }
+}
+
+void check_clicks()
+{
+    expect(module_click("system-menu").id == "system-menu", "menu click", __LINE__);
+    expect(module_click("cpu").id == "system-monitor", "cpu click", __LINE__);
+    expect(module_click("filesystem").id == "disk-usage", "filesystem click", __LINE__);
+    expect(module_click("network").id == "wifi", "network click", __LINE__);
+    const char *closed[] = {"memory", "volume", "battery", "weather", "world-clock", "date"};
+    for (const char *id : closed) {
+        const ClickResult click = module_click(id);
+        expect(!click.command, "no card and no extra command", __LINE__);
+        expect(click.id.empty(), "closed module has no argv id", __LINE__);
+    }
+}
+
+void check_row()
+{
+    CivilTime civil;
+    civil.year = 2026;
+    civil.month = 10;
+    civil.day = 21;
+    civil.hour = 15;
+    civil.minute = 4;
+    civil.second = 9;
+    civil.epoch_ms = 1000;
+    const TimeSnapshot time = time_from_civil(civil, 1);
+    expect_str(time.text, "2026-10-21 15:04", "date text", __LINE__);
+    expect_str(date_label(time), "2026-10-21 15:04", "date label", __LINE__);
+    expect_str(time_json(time),
+               "{\"source\":\"time\",\"seq\":1,\"available\":true,\"epochMs\":1000,"
+               "\"text\":\"2026-10-21 15:04\",\"iso\":\"2026-10-21T15:04:09\","
+               "\"year\":2026,\"month\":10,\"day\":21,\"hour\":15,\"minute\":4}",
+               "time json", __LINE__);
+    expect_str(theme_json(default_theme(1)),
+               "{\"source\":\"theme\",\"seq\":1,\"available\":true,\"background\":\"#1e1e2e\","
+               "\"foreground\":\"#cdd6f4\",\"accent\":\"#89b4fa\",\"urgent\":\"#f38ba8\","
+               "\"fontFamily\":\"DejaVu Sans Mono\",\"iconFontFamily\":\"Symbols Nerd Font\","
+               "\"fontSize\":13}",
+               "theme json", __LINE__);
+
+    BarFacts facts;
+    facts.time = time;
+    facts.cpu = cpu_from_percent(42, 1);
+    facts.memory = memory_from_kib(204800, 102400, 1);
+    DiskSpace space;
+    space.ok = true;
+    space.total = 200;
+    space.free = 50;
+    facts.disk = disk_from_space(space, 1);
+    WirelessReading up;
+    up.up = true;
+    up.signal_known = true;
+    up.signal = 80;
+    facts.network = network_from_reading(up, 1);
+    VolumeSink sink;
+    sink.present = true;
+    sink.percent = 40;
+    sink.muted = false;
+    facts.volume = volume_snapshot(sink, 1);
+    BatteryReading reading;
+    reading.present = true;
+    reading.percent = 15;
+    reading.state = BatteryState::Discharging;
+    facts.battery = battery_from_reading(reading, 1);
+    facts.theme = default_theme(1);
+    facts.weather_available = false;
+
+    const std::string payload =
+        "["
+        "{\"id\":1,\"num\":10,\"name\":\"10\",\"visible\":true,\"focused\":false,\"urgent\":false,"
+        "\"rect\":{\"x\":1920,\"y\":0,\"width\":100,\"height\":100},\"output\":\"HDMI-1\","
+        "\"window_title\":\"secret\"},"
+        "{\"id\":2,\"num\":3,\"name\":\"web\",\"visible\":true,\"focused\":false,\"urgent\":true,"
+        "\"output\":\"eDP-1\",\"rect\":{\"x\":0,\"y\":0,\"width\":10,\"height\":10}},"
+        "{\"id\":3,\"num\":1,\"name\":\"1\",\"visible\":true,\"focused\":true,\"urgent\":false,"
+        "\"output\":\"eDP-1\"}"
+        "]";
+    std::vector<I3Workspace> workspaces;
+    expect(i3_parse_workspaces(payload, &workspaces), "parse workspaces", __LINE__);
+    expect_int(static_cast<int>(workspaces.size()), 3, "three workspaces", __LINE__);
+    facts.i3.seq = 1;
+    facts.i3.available = true;
+    facts.i3.mode = "default";
+    facts.i3.workspaces = workspaces;
+
+    const std::string i3_text = i3_json(facts.i3);
+    expect(i3_text.find("\"index\":10") != std::string::npos, "index 10 is the workspace number", __LINE__);
+    expect(i3_text.find("\"index\":3") != std::string::npos, "index 3 is not renumbered", __LINE__);
+    expect(i3_text.find("\"index\":1") != std::string::npos, "index 1", __LINE__);
+    expect(i3_text.find("HDMI") == std::string::npos, "no output name", __LINE__);
+    expect(i3_text.find("secret") == std::string::npos, "no window title", __LINE__);
+    expect(i3_text.find("1920") == std::string::npos, "no coordinate", __LINE__);
+    expect(i3_text.find("output") == std::string::npos, "no output key", __LINE__);
+    expect(i3_text.find("rect") == std::string::npos, "no rect", __LINE__);
+    expect(i3_text.find("title") == std::string::npos, "no title key", __LINE__);
+
+    const BarRow row = build_bar_row(facts);
+    expect_int(row.height, 32, "height stays 32", __LINE__);
+    expect_str(row.background, "#1e1e2e", "background", __LINE__);
+    expect_str(row.foreground, "#cdd6f4", "foreground", __LINE__);
+    expect_str(row.separator, "|", "separator", __LINE__);
+    expect_str(row.separator_color, "#89b4fa", "separator accent", __LINE__);
+    expect_str(row.urgent, "#f38ba8", "urgent", __LINE__);
+    expect_ids(ids_of(row.left), {"system-menu", "workspace", "workspace", "workspace"}, "left order",
+               __LINE__);
+    expect_ids(ids_of(row.right),
+               {"cpu", "memory", "filesystem", "network", "volume", "battery", "weather", "world-clock",
+                "date"},
+               "right order", __LINE__);
+
+    const std::vector<std::string> numbers = texts_of(row.left, "workspace");
+    expect(numbers == std::vector<std::string>{"1", "3", "10"}, "paint index, not a renumbered position",
+           __LINE__);
+    expect_str(row.left[1].workspace_name, "1", "focused name", __LINE__);
+    expect_str(row.left[1].background, "#89b4fa", "focused chip", __LINE__);
+    expect_str(row.left[1].text_color, "#1e1e2e", "focused text", __LINE__);
+    expect_str(row.left[2].text, "3", "named workspace paints its number", __LINE__);
+    expect_str(row.left[2].workspace_name, "web", "click still uses the i3 name", __LINE__);
+    expect_str(row.left[2].background, "#f38ba8", "urgent workspace", __LINE__);
+    expect_str(row.left[3].text, "10", "workspace 10", __LINE__);
+
+    const ModuleView *cpu = find_id(row.right, "cpu");
+    const ModuleView *memory = find_id(row.right, "memory");
+    const ModuleView *filesystem = find_id(row.right, "filesystem");
+    const ModuleView *network = find_id(row.right, "network");
+    const ModuleView *volume = find_id(row.right, "volume");
+    const ModuleView *battery = find_id(row.right, "battery");
+    const ModuleView *weather = find_id(row.right, "weather");
+    const ModuleView *world = find_id(row.right, "world-clock");
+    const ModuleView *date = find_id(row.right, "date");
+    expect(cpu != nullptr && memory != nullptr && filesystem != nullptr && network != nullptr
+               && volume != nullptr && battery != nullptr && weather != nullptr && world != nullptr
+               && date != nullptr,
+           "right modules exist", __LINE__);
+    if (cpu == nullptr || memory == nullptr || filesystem == nullptr || network == nullptr || volume == nullptr
+        || battery == nullptr || weather == nullptr || world == nullptr || date == nullptr)
+        return;
+
+    expect_str(row.left[0].icon, kIconMenu, "menu icon", __LINE__);
+    expect_str(cpu->icon, kIconCpu, "cpu icon", __LINE__);
+    expect_str(cpu->text, "42%", "cpu label", __LINE__);
+    expect_str(memory->icon, kIconMemory, "memory icon", __LINE__);
+    expect_str(memory->text, "100 MiB", "memory label", __LINE__);
+    expect_str(filesystem->icon, kIconDisk, "filesystem icon", __LINE__);
+    expect_str(filesystem->text, "25%", "filesystem label", __LINE__);
+    expect_str(network->icon, kIconNetwork, "network icon", __LINE__);
+    expect_str(network->text, "80%", "network label", __LINE__);
+    expect_str(volume->text, "40%", "volume label", __LINE__);
+    expect_str(battery->text, "! 15%", "battery urgent label", __LINE__);
+    expect_str(battery->text_color, "#f38ba8", "battery urgent color", __LINE__);
+    expect_str(weather->text, "\u2014", "weather unavailable", __LINE__);
+    expect_str(world->text, "World", "world clock", __LINE__);
+    expect_str(date->text, "2026-10-21 15:04", "date label on the row", __LINE__);
+    expect_str(date->icon, kIconDate, "date icon", __LINE__);
+
+    facts.time = time_from_civil(civil, 2);
+    facts.time.text = "2026-10-21 15:05";
+    facts.weather_available = true;
+    facts.weather_text = "18\u00b0C";
+    facts.i3.mode = "resize";
+    const BarRow later = build_bar_row(facts);
+    expect_str(find_id(later.right, "world-clock")->text, "World", "world does not tick", __LINE__);
+    expect_str(find_id(later.right, "weather")->text, "18\u00b0C", "weather text", __LINE__);
+    expect_str(find_id(later.right, "date")->text, "2026-10-21 15:05", "date follows time", __LINE__);
+    expect_str(later.left.back().id, "mode", "mode pill", __LINE__);
+    expect_str(later.left.back().text, "resize", "mode text", __LINE__);
+
+    WirelessReading lost;
+    facts.network = network_from_reading(lost, 3);
+    sink.muted = true;
+    facts.volume = volume_snapshot(sink, 3);
+    const BarRow urgent = build_bar_row(facts);
+    expect_str(find_id(urgent.right, "network")->text, "down", "down label", __LINE__);
+    expect_str(find_id(urgent.right, "network")->text_color, "#f38ba8", "down color", __LINE__);
+    expect_str(find_id(urgent.right, "volume")->text, "Muted", "muted label on the row", __LINE__);
+    expect_str(find_id(urgent.right, "volume")->text_color, "#f38ba8", "muted color", __LINE__);
+
+    expect_str(workspace_scroll_name(workspaces, 1), "web", "next workspace by index", __LINE__);
+    expect_str(workspace_scroll_name(workspaces, -1), "10", "wrap to the highest index", __LINE__);
+    std::vector<I3Workspace> wrapped = workspaces;
+    wrapped[0].focused = true;
+    wrapped[2].focused = false;
+    expect_str(workspace_scroll_name(wrapped, 1), "1", "wrap from 10 to 1", __LINE__);
+    expect_str(workspace_command("1"), "workspace \"1\"", "workspace command", __LINE__);
+    expect_str(workspace_command("a\"b"), "workspace \"a\\\"b\"", "quoted workspace name", __LINE__);
+
+    const std::string frame = i3_encode(1, payload);
+    I3Framer framer;
+    framer.append(frame.data(), 4);
+    std::uint32_t type = 0;
+    std::string body;
+    expect(!framer.next(&type, &body), "short header waits", __LINE__);
+    framer.append(frame.data() + 4, frame.size() - 4);
+    expect(framer.next(&type, &body), "frame completes", __LINE__);
+    expect_int(static_cast<int>(type), 1, "frame type", __LINE__);
+    expect(body == payload, "frame payload", __LINE__);
+}
+
+} // namespace
+
+int main()
+{
+    check_labels();
+    check_battery();
+    check_volume();
+    check_commands();
+    check_clicks();
+    check_row();
+    if (g_failures != 0) {
+        std::fprintf(stderr, "upquick: row_test %d failed\n", g_failures);
+        return 1;
+    }
+    std::printf("upquick: row_test ok\n");
+    return 0;
+}
