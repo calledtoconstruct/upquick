@@ -160,6 +160,49 @@ function one() {
     expect(paced.alive(), "CommandRate leaves the runtime loaded", __LINE__);
 }
 
+void check_ctx_size()
+{
+    JsRealm realm("weather", "weather");
+    realm.bind_grant([](double width, double height, bool) {
+        JsGrant grant;
+        grant.width = static_cast<int>(width);
+        grant.height = static_cast<int>(height);
+        return grant;
+    });
+    const char *source = R"JS(
+var seen = "";
+var face = null;
+function load(shell) {
+  shell.onSurface = function (surface) {
+    face = surface;
+    surface.onDraw = function (ctx) {
+      seen = seen + (typeof ctx.width) + ":" + ctx.width + "x" + (typeof ctx.height) + ":" + ctx.height + ";";
+    };
+  };
+}
+function ask() {
+  face.requestSize({ width: 220, height: 100 });
+}
+)JS";
+    expect(realm.start(source, "main.js", {}) == JsStart::Ready, "ctx size script loads", __LINE__);
+    const JsRealm::CardOpen card = realm.begin_card();
+    expect(!card.closed, "ctx size card opens", __LINE__);
+    realm.note_opened();
+    realm.draw_card();
+    expect_str(realm.global_string("seen"), "number:48xnumber:48;", "first draw uses 48 before a grant", __LINE__);
+    expect(realm.call_hook("ask"), "requestSize hook", __LINE__);
+    realm.draw_card();
+    expect_str(realm.global_string("seen"), "number:48xnumber:48;number:220xnumber:100;",
+               "draw after grant uses the grant before settle", __LINE__);
+    realm.settle_card(180, 96);
+    expect_str(realm.global_string("seen"), "number:48xnumber:48;number:220xnumber:100;number:180xnumber:96;",
+               "settle redraw paints the settled size", __LINE__);
+    realm.draw_card();
+    expect_str(realm.global_string("seen"),
+               "number:48xnumber:48;number:220xnumber:100;number:180xnumber:96;number:180xnumber:96;",
+               "later draw keeps the settled size", __LINE__);
+}
+
 } // namespace
 
 int main()
@@ -168,6 +211,7 @@ int main()
     check_memory();
     check_interrupt_then_another_runtime();
     check_command_rate();
+    check_ctx_size();
     if (g_failures != 0) {
         std::fprintf(stderr, "upquick: js_test %d failed\n", g_failures);
         return 1;

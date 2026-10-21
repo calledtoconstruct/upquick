@@ -83,8 +83,9 @@ std::vector<std::string> command_argv(const std::string &id, const std::string &
 bool argv_uses_shell(const std::vector<std::string> &argv)
 {
     for (const std::string &arg : argv) {
-        if (arg == "-c" || arg == "sh" || arg == "bash" || arg == "dash" || arg == "/bin/sh"
-            || arg == "/usr/bin/sh" || arg == "/bin/bash" || arg == "/usr/bin/bash" || arg == "/bin/dash")
+        if (arg == "-c" || arg == "-lc" || arg == "sh" || arg == "bash" || arg == "dash" || arg == "/bin/sh"
+            || arg == "/usr/bin/sh" || arg == "/bin/bash" || arg == "/usr/bin/bash" || arg == "/bin/dash"
+            || arg == "/usr/bin/dash")
             return true;
     }
     return false;

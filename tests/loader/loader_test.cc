@@ -177,8 +177,18 @@ void check_forbidden()
     expect(!loader_path_forbidden(env, "/usr/local/share/upquick/plugins"), "upquick plugins are allowed",
            __LINE__);
     expect(loader_path_forbidden(env, "/var/lib/up/plugins"), "var lib up is forbidden", __LINE__);
+    expect(loader_path_forbidden(env, "/var/lib//up/plugins"), "double-slash var lib up is forbidden", __LINE__);
+    expect(loader_path_forbidden(env, "/usr/local/share//up"), "double-slash up root is forbidden", __LINE__);
+    expect(loader_path_forbidden(env, "/usr/local/share//up/plugins"), "double-slash up plugins are forbidden",
+           __LINE__);
+    expect(!loader_path_forbidden(env, "/usr/local/share//upquick"), "double-slash upquick is not under up",
+           __LINE__);
     expect(loader_path_forbidden(env, env.xdg_state_home + "/up/plugins"), "state up plugins are forbidden",
            __LINE__);
+    LoaderEnv slashed_state = env;
+    slashed_state.xdg_state_home = env.xdg_state_home + "/";
+    expect(loader_path_forbidden(slashed_state, env.xdg_state_home + "/up/plugins"),
+           "trailing state home still forbids canonical plugins", __LINE__);
     expect(loader_path_forbidden(env, env.home + "/.config/up-bundles"), "up-bundles config is forbidden",
            __LINE__);
     expect(loader_path_forbidden(env, env.xdg_data_home + "/up-bundles"), "up-bundles data is forbidden",
@@ -195,6 +205,12 @@ void check_forbidden()
     pointed.first_party_root = state_plugins;
     const LoadResult hidden = load_plugins(pointed);
     expect(hidden.plugins.empty(), "forbidden root loads nothing", __LINE__);
+
+    LoaderEnv slashed_load = slashed_state;
+    slashed_load.user_root = state_plugins;
+    slashed_load.first_party_root = state_plugins;
+    const LoadResult slashed_hidden = load_plugins(slashed_load);
+    expect(slashed_hidden.plugins.empty(), "trailing state home loads nothing", __LINE__);
 }
 
 void check_symlink_and_nofollow()

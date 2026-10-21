@@ -70,10 +70,33 @@ std::string trim_slash(std::string path)
     return path;
 }
 
+// Empty components only. "." and ".." are kept; this is not realpath.
+std::string collapse_empty(const std::string &path)
+{
+    if (path.empty())
+        return {};
+    const bool absolute = path.front() == '/';
+    std::string out = absolute ? std::string("/") : std::string();
+    std::size_t index = absolute ? 1 : 0;
+    bool any = false;
+    while (index < path.size()) {
+        const std::size_t slash = path.find('/', index);
+        const std::string part = path.substr(index, slash == std::string::npos ? std::string::npos : slash - index);
+        index = slash == std::string::npos ? path.size() : slash + 1;
+        if (part.empty())
+            continue;
+        if (any)
+            out.push_back('/');
+        out += part;
+        any = true;
+    }
+    return out;
+}
+
 bool path_under(const std::string &path, const std::string &root)
 {
-    const std::string file = trim_slash(path);
-    const std::string base = trim_slash(root);
+    const std::string file = collapse_empty(path);
+    const std::string base = collapse_empty(root);
     if (file.empty() || base.empty())
         return false;
     if (file == base)

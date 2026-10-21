@@ -723,9 +723,9 @@ extern "C" JSValue js_shell_invoke(JSContext *ctx, JSValueConst, int argc, JSVal
             state->internal_fn(id);
             ok = true;
         }
-    } else if (state->actions->run(id, state->home)) {
+    } else if (kind == CommandKind::Spawn) {
         state->note_command();
-        ok = true;
+        ok = state->actions->run(id, state->home);
     }
     JSValue obj = bare_object(ctx);
     if (JS_IsException(obj))
@@ -1040,7 +1040,7 @@ extern "C" JSValue js_ctx_restore(JSContext *ctx, JSValueConst, int, JSValueCons
     return JS_UNDEFINED;
 }
 
-JSValue make_ctx(JSContext *ctx)
+JSValue make_ctx(JSContext *ctx, int width, int height)
 {
     JSValue obj = bare_object(ctx);
     if (JS_IsException(obj))
@@ -1071,6 +1071,11 @@ JSValue make_ctx(JSContext *ctx)
             JS_FreeValue(ctx, obj);
             return JS_EXCEPTION;
         }
+    }
+    if (!define_value(ctx, obj, "width", JS_NewInt32(ctx, width), JS_PROP_THROW)
+        || !define_value(ctx, obj, "height", JS_NewInt32(ctx, height), JS_PROP_THROW)) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
     }
     if (JS_PreventExtensions(ctx, obj) < 0) {
         JS_FreeValue(ctx, obj);
@@ -1755,7 +1760,10 @@ void JsRealm::draw_card()
         state_->in_draw = true;
         state_->current.clear();
         state_->stack = 0;
-        JSValue ctx_obj = make_ctx(state_->ctx);
+        const bool settled = state_->settled_w > 0 && state_->settled_h > 0;
+        const int width = settled ? state_->settled_w : (state_->have_grant ? state_->grant_w : 48);
+        const int height = settled ? state_->settled_h : (state_->have_grant ? state_->grant_h : 48);
+        JSValue ctx_obj = make_ctx(state_->ctx, width, height);
         JSValue fn = JS_GetPropertyStr(state_->ctx, state_->surface, "onDraw");
         bool failed = JS_IsException(ctx_obj) || JS_IsException(fn);
         bool drew = false;

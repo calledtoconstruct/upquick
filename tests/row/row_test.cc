@@ -250,6 +250,8 @@ void check_commands()
            "wifi argv", __LINE__);
     expect(command_argv("volume-up", home).empty(), "volume-up is not a spawn", __LINE__);
     expect(argv_uses_shell({"/bin/sh", "-c", "true"}), "shell argv is recognized", __LINE__);
+    expect(argv_uses_shell({"/usr/bin/dash", "script.sh"}), "usr bin dash is a shell argv", __LINE__);
+    expect(argv_uses_shell({"/usr/bin/dash", "-lc", "true"}), "dash -lc is a shell argv", __LINE__);
 
     const std::vector<std::vector<std::string>> all = {menu, monitor, disk, wifi};
     for (const std::vector<std::string> &argv : all)
