@@ -8,11 +8,11 @@ The design is [docs/design.md](docs/design.md). It was written from the closed r
 
 ## Base plugin pack
 
-The design as written hosts calendar and volume cards. A contract amendment adds three first-party cards that still only draw snapshots: local weather, a world clock, and a battery detail. The shell owns any weather request and any zone calculation. Those plugin issues stay ready until the amendment is on `main`.
+`docs/design.md` includes the base pack. Five first-party cards draw snapshots: calendar, volume, local weather, a world clock, and a battery detail. The shell owns the weather request and the zone calculation. Plugin implementation stays ready while review issues, if any, are resolved.
 
 | Issue | State | Work |
 | --- | --- | --- |
-| [#14](http://meriupol.local:8080/joseph/upquick/-/work_items/14) | contract amendment | Slots and snapshots for the pack |
+| [#14](http://meriupol.local:8080/joseph/upquick/-/work_items/14) | done | Slots and snapshots for the pack |
 | [#15](http://meriupol.local:8080/joseph/upquick/-/work_items/15) | ready | Local weather card |
 | [#16](http://meriupol.local:8080/joseph/upquick/-/work_items/16) | ready | World clock card |
 | [#17](http://meriupol.local:8080/joseph/upquick/-/work_items/17) | ready | Battery card |
