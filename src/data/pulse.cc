@@ -15,17 +15,24 @@ struct PulseVolume::Impl {
     std::uint64_t generation = 0;
     // Stays in this object. VolumeSnapshot has no sink name.
     std::string sink_name;
+
+    // Callbacks are members so they can name this private type.
+    // A free function in this file cannot.
+    static void drop_op(pa_operation *op);
+    static void mark_missing(Impl *impl);
+    static void sink_info(pa_context *, const pa_sink_info *info, int eol, void *userdata);
+    static void server_info(pa_context *context, const pa_server_info *info, void *userdata);
+    static void subscribe(pa_context *context, pa_subscription_event_type_t type, std::uint32_t index, void *userdata);
+    static void context_state(pa_context *context, void *userdata);
 };
 
-namespace {
-
-void drop_op(pa_operation *op)
+void PulseVolume::Impl::drop_op(pa_operation *op)
 {
     if (op != nullptr)
         pa_operation_unref(op);
 }
 
-void mark_missing(PulseVolume::Impl *impl)
+void PulseVolume::Impl::mark_missing(Impl *impl)
 {
     if (impl == nullptr)
         return;
@@ -36,9 +43,9 @@ void mark_missing(PulseVolume::Impl *impl)
     ++impl->generation;
 }
 
-void sink_info(pa_context *, const pa_sink_info *info, int eol, void *userdata)
+void PulseVolume::Impl::sink_info(pa_context *, const pa_sink_info *info, int eol, void *userdata)
 {
-    auto *impl = static_cast<PulseVolume::Impl *>(userdata);
+    auto *impl = static_cast<Impl *>(userdata);
     if (impl == nullptr)
         return;
     if (eol != 0) {
@@ -60,9 +67,9 @@ void sink_info(pa_context *, const pa_sink_info *info, int eol, void *userdata)
     ++impl->generation;
 }
 
-void server_info(pa_context *context, const pa_server_info *info, void *userdata)
+void PulseVolume::Impl::server_info(pa_context *context, const pa_server_info *info, void *userdata)
 {
-    auto *impl = static_cast<PulseVolume::Impl *>(userdata);
+    auto *impl = static_cast<Impl *>(userdata);
     if (impl == nullptr)
         return;
     if (info == nullptr || info->default_sink_name == nullptr || info->default_sink_name[0] == '\0') {
@@ -73,9 +80,9 @@ void server_info(pa_context *context, const pa_server_info *info, void *userdata
     drop_op(pa_context_get_sink_info_by_name(context, impl->sink_name.c_str(), sink_info, impl));
 }
 
-void subscribe(pa_context *context, pa_subscription_event_type_t type, std::uint32_t index, void *userdata)
+void PulseVolume::Impl::subscribe(pa_context *context, pa_subscription_event_type_t type, std::uint32_t index, void *userdata)
 {
-    auto *impl = static_cast<PulseVolume::Impl *>(userdata);
+    auto *impl = static_cast<Impl *>(userdata);
     if (impl == nullptr)
         return;
     if ((type & PA_SUBSCRIPTION_EVENT_FACILITY_MASK) != PA_SUBSCRIPTION_EVENT_SINK)
@@ -88,9 +95,9 @@ void subscribe(pa_context *context, pa_subscription_event_type_t type, std::uint
     drop_op(pa_context_get_server_info(context, server_info, impl));
 }
 
-void context_state(pa_context *context, void *userdata)
+void PulseVolume::Impl::context_state(pa_context *context, void *userdata)
 {
-    auto *impl = static_cast<PulseVolume::Impl *>(userdata);
+    auto *impl = static_cast<Impl *>(userdata);
     if (impl == nullptr)
         return;
     const pa_context_state_t state = pa_context_get_state(context);
@@ -111,8 +118,6 @@ void context_state(pa_context *context, void *userdata)
         ++impl->generation;
     }
 }
-
-} // namespace
 
 PulseVolume::PulseVolume()
     : impl_(new Impl)
@@ -155,7 +160,7 @@ void PulseVolume::start()
         ++impl_->generation;
         return;
     }
-    pa_context_set_state_callback(impl_->context, context_state, impl_);
+    pa_context_set_state_callback(impl_->context, Impl::context_state, impl_);
     if (pa_context_connect(impl_->context, nullptr, PA_CONTEXT_NOFLAGS, nullptr) < 0) {
         impl_->failed = true;
         impl_->sink.present = false;
@@ -189,9 +194,9 @@ void PulseVolume::apply(const VolumeSink &sink)
     pa_cvolume_init(&volume);
     const pa_volume_t amount = static_cast<pa_volume_t>(percent_to_pa(sink.percent));
     pa_cvolume_set(&volume, impl_->channels, amount);
-    drop_op(pa_context_set_sink_volume_by_index(impl_->context, impl_->index, &volume, nullptr, nullptr));
-    drop_op(pa_context_set_sink_mute_by_index(impl_->context, impl_->index, sink.muted ? 1 : 0, nullptr,
-                                              nullptr));
+    Impl::drop_op(pa_context_set_sink_volume_by_index(impl_->context, impl_->index, &volume, nullptr, nullptr));
+    Impl::drop_op(pa_context_set_sink_mute_by_index(impl_->context, impl_->index, sink.muted ? 1 : 0, nullptr,
+                                                    nullptr));
 }
 
 const VolumeSink &PulseVolume::sink() const
