@@ -27,6 +27,8 @@ struct JsGrant {
 
 enum class JsStart { Ready, HookError, Disabled };
 
+struct JSContext;
+
 // One quickjs-ng runtime. The shell UI does not have one.
 class JsRealm {
 public:
@@ -83,6 +85,7 @@ public:
 
 private:
     friend struct JsBridge;
+    friend State *state_of(JSContext *ctx);
 
     std::string id_;
     std::string slot_;

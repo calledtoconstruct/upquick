@@ -288,8 +288,6 @@ struct JsRealm::State {
     void arm_draw();
 };
 
-namespace {
-
 JsRealm::State *state_of(JSContext *ctx)
 {
     auto *realm = static_cast<JsRealm *>(JS_GetContextOpaque(ctx));
@@ -297,6 +295,8 @@ JsRealm::State *state_of(JSContext *ctx)
         return nullptr;
     return realm->state_;
 }
+
+namespace {
 
 struct HookGuard {
     JsRealm::State *state = nullptr;

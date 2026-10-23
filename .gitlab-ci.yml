@@ -1,0 +1,94 @@
+# Build src/upquick and ship the JavaScript plugin trees.
+# upquick.pro is a qmake subdirs project. src/src.pro sets TARGET = upquick
+# with an empty DESTDIR, so make writes src/upquick. Plugins are
+# plugins/<id>/{main.js,upquick.json}, not shared objects.
+# No ccache: nothing in this tree invokes it. .cache/pacman holds package
+# files only. Object files are never cached, and tag jobs disable the cache.
+# cache and artifacts are job keys. A rule cannot contain them.
+
+stages:
+  - build
+  - release
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_TAG
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_BRANCH == "ci/build-artifacts"
+
+.build:
+  stage: build
+  image: archlinux:latest
+  script:
+    - mkdir -p .cache/pacman
+    - pacman -Sy --noconfirm archlinux-keyring
+    - pacman -Su --noconfirm --needed --cachedir "${CI_PROJECT_DIR}/.cache/pacman" base-devel qt6-base libxcb libpulse quickjs-ng
+    - qmake6 upquick.pro CONFIG+=release
+    - make -j"$(nproc)"
+    - mkdir -p dist
+    - install -m 0755 src/upquick dist/upquick
+    - cp -a plugins dist/plugins
+    - test -x dist/upquick
+    - test -f dist/plugins/battery/main.js
+    - test -f dist/plugins/battery/upquick.json
+    - test -f dist/plugins/calendar/main.js
+    - test -f dist/plugins/calendar/upquick.json
+    - test -f dist/plugins/volume/main.js
+    - test -f dist/plugins/volume/upquick.json
+    - test -f dist/plugins/weather/main.js
+    - test -f dist/plugins/weather/upquick.json
+    - test -f dist/plugins/world-clock/main.js
+    - test -f dist/plugins/world-clock/upquick.json
+  artifacts:
+    name: "$CI_PROJECT_NAME-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - dist/
+    expire_in: 2 weeks
+
+build:
+  extends: .build
+  cache:
+    key:
+      files:
+        - upquick.pro
+        - .gitlab-ci.yml
+    paths:
+      - .cache/pacman/
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_BRANCH == "ci/build-artifacts"
+
+build:tag:
+  extends: .build
+  cache: []
+  artifacts:
+    name: "$CI_PROJECT_NAME-$CI_COMMIT_TAG"
+    paths:
+      - dist/
+    expire_in: never
+  rules:
+    - if: $CI_COMMIT_TAG
+
+release:
+  stage: release
+  image:
+    name: registry.gitlab.com/gitlab-org/release-cli:latest
+    entrypoint: [""]
+  needs:
+    - job: build:tag
+      artifacts: false
+  rules:
+    - if: $CI_COMMIT_TAG
+  script:
+    - echo "Publishing GitLab release ${CI_COMMIT_TAG}"
+  release:
+    tag_name: "$CI_COMMIT_TAG"
+    name: "$CI_COMMIT_TAG"
+    description: "UpQuick ${CI_COMMIT_TAG}"
+    assets:
+      links:
+        - name: "upquick-${CI_COMMIT_TAG}"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/download?job=build:tag"
+          link_type: other
