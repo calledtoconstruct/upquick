@@ -1,4 +1,4 @@
-QT += widgets
+QT += widgets network
 CONFIG += c++17 warn_on
 CONFIG -= app_bundle
 TARGET = upquick
@@ -26,6 +26,9 @@ SOURCES = \
     data/pulse.cc \
     data/i3.cc \
     data/theme.cc \
+    data/weather.cc \
+    data/zones.cc \
+    data/weather_client.cc \
     data/actions.cc \
     x11/atoms.cc \
     x11/outputs.cc \
@@ -55,6 +58,9 @@ HEADERS = \
     data/pulse.h \
     data/i3.h \
     data/theme.h \
+    data/weather.h \
+    data/zones.h \
+    data/weather_client.h \
     data/actions.h \
     x11/atoms.h \
     x11/outputs.h \
@@ -65,3 +71,6 @@ HEADERS = \
     loader/loader.h \
     loader/png.h \
     js/runtime.h
+
+target.path = /usr/local/bin
+INSTALLS += target

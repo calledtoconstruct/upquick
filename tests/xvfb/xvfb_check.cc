@@ -92,7 +92,7 @@ std::vector<std::string> session_displays()
     DIR *directory = opendir("/proc");
     if (directory == nullptr)
         return displays;
-    const char *names[] = {"i3", "Xorg", "X", "picom"};
+    const char *names[] = {"i3", "Xorg", "X", "picom", "Xwayland", "Hyprland"};
     while (dirent *entry = readdir(directory)) {
         if (entry->d_name[0] < '1' || entry->d_name[0] > '9')
             continue;
@@ -115,19 +115,24 @@ std::vector<std::string> session_displays()
     return displays;
 }
 
-bool is_session_display(const char *display)
+// Refuse the desktop display. An empty process list is not proof of a private
+// server: CI has none of these names. UPQUICK_ALLOW_HEADLESS=1 is the bypass
+// for a display that is not one of those session processes.
+enum class DisplayGate { Allow, Refuse };
+
+DisplayGate display_gate(const char *display, bool allow_unknown)
 {
     if (display == nullptr || display[0] == '\0')
-        return true;
+        return DisplayGate::Refuse;
     const std::vector<std::string> sessions = session_displays();
     if (sessions.empty())
-        return true;
+        return allow_unknown ? DisplayGate::Allow : DisplayGate::Refuse;
     const std::string mine = display_key(display);
     for (const std::string &session : sessions) {
         if (display_key(session) == mine)
-            return true;
+            return DisplayGate::Refuse;
     }
-    return false;
+    return DisplayGate::Allow;
 }
 
 std::string wm_class(xcb_connection_t *connection, xcb_window_t window)
@@ -222,12 +227,26 @@ bool wait_exit(pid_t pid, int *status, int timeout_ms)
 
 } // namespace
 
+int five_cards_main(int argc, char **argv);
+
+namespace {
+
+bool headless_allowed()
+{
+    const char *flag = std::getenv("UPQUICK_ALLOW_HEADLESS");
+    return flag != nullptr && std::strcmp(flag, "1") == 0;
+}
+
+} // namespace
+
 int main(int argc, char **argv)
 {
-    if (is_session_display(std::getenv("DISPLAY"))) {
+    if (display_gate(std::getenv("DISPLAY"), headless_allowed()) == DisplayGate::Refuse) {
         std::fprintf(stderr, "upquick: refusing to run on the session DISPLAY\n");
         return 2;
     }
+    if (argc >= 2 && std::strcmp(argv[1], "--cards") == 0)
+        return five_cards_main(argc, argv);
     if (argc < 2) {
         std::fprintf(stderr, "upquick: xvfb check usage: xvfb_check /path/to/upquick\n");
         return 2;

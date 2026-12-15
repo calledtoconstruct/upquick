@@ -2,6 +2,8 @@
 
 #include "bar/layout.h"
 #include "data/actions.h"
+#include "data/weather.h"
+#include "data/zones.h"
 #include "surface/surface.h"
 
 #include <QAbstractNativeEventFilter>
@@ -21,6 +23,7 @@ class UpQuickBar;
 class PulseVolume;
 class JsRealm;
 class CardPointerFilter;
+class WeatherClient;
 
 class DockController : public QAbstractNativeEventFilter, public BarActions, public PopupHost {
     friend class CardPointerFilter;
@@ -62,6 +65,10 @@ private:
     JsRealm *realm_for_slot(const std::string &slot) const;
     void take_pointer(QObject *watched, QEvent *event);
     void sample_time();
+    void sample_zones();
+    void arm_weather();
+    void kick_weather();
+    void weather_done(WeatherSnapshot snapshot);
     void sample_cpu_memory();
     void sample_network();
     void sample_battery();
@@ -107,6 +114,13 @@ private:
     VolumeSnapshot volume_;
     I3Snapshot i3_snapshot_;
     ThemeSnapshot theme_;
+    ShellConfig config_;
+    WeatherSnapshot weather_;
+    ZonesSnapshot zones_;
+    WeatherClient *weather_client_ = nullptr;
+    QTimer *weather_timer_ = nullptr;
+    bool weather_busy_ = false;
+    bool weather_fetch_ = false;
     std::uint64_t time_seq_ = 0;
     std::uint64_t battery_seq_ = 0;
     std::uint64_t cpu_seq_ = 0;
@@ -126,6 +140,10 @@ private:
     std::uint64_t seen_volume_ = 0;
     std::uint64_t seen_i3_ = 0;
     std::uint64_t seen_theme_ = 0;
+    std::uint64_t weather_seq_ = 0;
+    std::uint64_t zones_seq_ = 0;
+    std::uint64_t seen_weather_ = 0;
+    std::uint64_t seen_zones_ = 0;
     std::uint64_t epoch_ = 1;
     bool deliver_queued_ = false;
     std::string open_slot_;

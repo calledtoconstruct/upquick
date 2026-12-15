@@ -339,7 +339,7 @@ struct HookGuard {
     }
 };
 
-extern "C" int interrupt_cb(JSRuntime *, void *opaque)
+extern "C" int interrupt_cb(JSContext *, void *opaque)
 {
     auto *state = static_cast<JsRealm::State *>(opaque);
     if (state == nullptr || !state->deadline_armed)
@@ -446,7 +446,23 @@ bool probe_constructor(JSContext *ctx, const char *source, JSValueConst base, bo
         clear_exception(ctx);
         return !required;
     }
-    const bool ok = JS_IsObject(value) && seal_constructor(ctx, value, base);
+    if (!JS_IsObject(value)) {
+        JS_FreeValue(ctx, value);
+        return !required;
+    }
+    // quickjs-ng 0.17 evaluates `(async function*(){})` to an object whose
+    // constructor is undefined. That probe is absence, not a failed seal.
+    JSValue ctor = JS_GetPropertyStr(ctx, value, "constructor");
+    if (!JS_IsObject(ctor)) {
+        if (JS_IsException(ctor))
+            clear_exception(ctx);
+        else
+            JS_FreeValue(ctx, ctor);
+        JS_FreeValue(ctx, value);
+        return !required;
+    }
+    JS_FreeValue(ctx, ctor);
+    const bool ok = seal_constructor(ctx, value, base);
     JS_FreeValue(ctx, value);
     return ok;
 }

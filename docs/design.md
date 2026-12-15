@@ -13,6 +13,16 @@ Version 1 keeps today's top bar: one monitor, 24 pt. The right-hand modules are 
 
 The proposal this design beats is one QuickJS runtime shared by the shell UI and every plugin. The shell UI is C++. Plugins do not share a runtime with the shell or with each other.
 
+## Pieces
+
+```mermaid
+flowchart LR
+  qt["Qt host src/main.cc UpQuickBar"] --> runtime["QuickJS src/js/runtime.cc"]
+  runtime --> plugins["plugins upquick.json and main.js"]
+  qt --> surfaces["src/surface/surface.cc"]
+  plugins --> surfaces
+```
+
 ## Goals and non-goals
 
 Goals:

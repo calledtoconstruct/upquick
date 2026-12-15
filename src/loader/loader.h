@@ -75,6 +75,9 @@ struct ReadFile {
     std::string bytes;
 };
 
+// IANA-shaped name. A digit with no slash is a POSIX TZ rule and is rejected.
+bool tz_name_ok(const std::string &tz);
+
 std::vector<std::string> loader_forbidden_roots(const LoaderEnv &env);
 bool loader_path_forbidden(const LoaderEnv &env, const std::string &path);
 

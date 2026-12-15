@@ -679,3 +679,8 @@ LoadResult load_plugins(const LoaderEnv &env)
     }
     return result;
 }
+
+bool tz_name_ok(const std::string &tz)
+{
+    return tz_ok(tz);
+}

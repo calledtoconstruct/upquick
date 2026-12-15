@@ -137,7 +137,8 @@ BarRow build_bar_row(const BarFacts &facts)
     row.right.push_back(plain("battery", kIconBattery, battery_label(facts.battery), row.accent,
                               battery_urgent ? row.urgent : row.foreground));
 
-    // Label only. No Open-Meteo client in this PR.
+    // Bar text only. The forecast client lives in the dock. A weather push
+    // does not enter the plugin while this card is closed.
     row.right.push_back(
         plain("weather", nullptr, weather_label(facts.weather_available, facts.weather_text), "",
               row.foreground));

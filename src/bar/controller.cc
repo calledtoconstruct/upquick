@@ -6,6 +6,7 @@
 #include "bar/strut.h"
 #include "data/json.h"
 #include "data/pulse.h"
+#include "data/weather_client.h"
 #include "js/runtime.h"
 #include "loader/loader.h"
 #include "loader/png.h"
@@ -37,6 +38,19 @@
 namespace {
 
 constexpr auto kMapBudget = std::chrono::milliseconds(500);
+constexpr int kWeatherIntervalMs = 30 * 60 * 1000;
+
+CivilTime civil_from(const TimeSnapshot &time)
+{
+    CivilTime civil;
+    civil.year = time.year;
+    civil.month = time.month;
+    civil.day = time.day;
+    civil.hour = time.hour;
+    civil.minute = time.minute;
+    civil.epoch_ms = time.epoch_ms;
+    return civil;
+}
 
 std::string startup_pin(std::chrono::steady_clock::time_point process_start, int *unreaped_pid)
 {
@@ -133,6 +147,8 @@ DockController::DockController(UpQuickBar *bar)
 {
     posts_ = new QObject;
     pointer_ = new CardPointerFilter(this);
+    weather_ = weather_pending(0);
+    zones_ = zones_pending(0);
     if (bar_ == nullptr)
         return;
     bar_->set_actions(this);
@@ -144,6 +160,10 @@ DockController::DockController(UpQuickBar *bar)
 DockController::~DockController()
 {
     ++epoch_;
+    delete weather_client_;
+    weather_client_ = nullptr;
+    delete weather_timer_;
+    weather_timer_ = nullptr;
     delete posts_;
     posts_ = nullptr;
     open_slot_.clear();
@@ -208,6 +228,8 @@ bool DockController::start(std::chrono::steady_clock::time_point process_start)
         pulse_->start();
     try_i3();
     start_timers();
+    if (weather_fetch_)
+        post([this]() { kick_weather(); });
     return true;
 }
 
@@ -237,7 +259,8 @@ void DockController::publish()
     facts.volume = volume_;
     facts.i3 = i3_snapshot_;
     facts.theme = theme_;
-    facts.weather_available = false;
+    facts.weather_available = weather_.available;
+    facts.weather_text = weather_.text;
     const BarRow row = build_bar_row(facts);
     bar_->set_row(row);
     if (surface_ != nullptr)
@@ -248,8 +271,64 @@ void DockController::publish()
 void DockController::sample_time()
 {
     time_ = time_now(++time_seq_);
+    sample_zones();
     actions_.reap();
     publish();
+}
+
+void DockController::sample_zones()
+{
+    const std::vector<ZoneName> names = config_.zones_set ? config_.zones : default_zones();
+    zones_ = zones_at(names, civil_from(time_), ++zones_seq_);
+}
+
+void DockController::arm_weather()
+{
+    weather_fetch_ = false;
+    if (!config_.latitude_set || !config_.longitude_set
+        || !weather_coordinates_ok(config_.latitude, config_.longitude)) {
+        weather_ = weather_unavailable(++weather_seq_);
+        return;
+    }
+    weather_ = weather_pending(++weather_seq_);
+    if (weather_client_ == nullptr)
+        weather_client_ = new WeatherClient;
+    if (weather_timer_ == nullptr && posts_ != nullptr) {
+        weather_timer_ = new QTimer(posts_);
+        weather_timer_->setSingleShot(true);
+        weather_timer_->setInterval(kWeatherIntervalMs);
+        QObject::connect(weather_timer_, &QTimer::timeout, posts_, [this]() { kick_weather(); });
+    }
+    weather_fetch_ = true;
+}
+
+void DockController::kick_weather()
+{
+    if (!weather_fetch_ || weather_busy_ || weather_client_ == nullptr)
+        return;
+    if (!config_.latitude_set || !config_.longitude_set
+        || !weather_coordinates_ok(config_.latitude, config_.longitude))
+        return;
+    weather_busy_ = true;
+    const std::uint64_t epoch = epoch_;
+    const double latitude = config_.latitude;
+    const double longitude = config_.longitude;
+    weather_client_->request(latitude, longitude, config_.weather_place, civil_from(time_),
+                             [this, epoch](WeatherSnapshot snapshot) {
+                                 if (epoch != epoch_)
+                                     return;
+                                 weather_done(std::move(snapshot));
+                             });
+}
+
+void DockController::weather_done(WeatherSnapshot snapshot)
+{
+    weather_busy_ = false;
+    snapshot.seq = ++weather_seq_;
+    weather_ = std::move(snapshot);
+    publish();
+    if (weather_timer_ != nullptr)
+        weather_timer_->start();
 }
 
 void DockController::sample_cpu_memory()
@@ -580,9 +659,9 @@ std::string DockController::snapshot_json(const std::string &name) const
     if (name == "theme")
         return theme_json(theme_);
     if (name == "weather")
-        return json_unavailable("weather", 0, "unavailable");
+        return weather_json(weather_);
     if (name == "zones")
-        return json_unavailable("zones", 0, "pending");
+        return zones_json(zones_);
     return {};
 }
 
@@ -597,6 +676,8 @@ void DockController::remember_seqs()
     seen_volume_ = volume_.seq;
     seen_i3_ = i3_snapshot_.seq;
     seen_theme_ = theme_.seq;
+    seen_weather_ = weather_.seq;
+    seen_zones_ = zones_.seq;
 }
 
 void DockController::post(std::function<void()> fn)
@@ -648,6 +729,8 @@ void DockController::deliver_mapped()
         {"volume", volume_.seq, &seen_volume_},
         {"i3", i3_snapshot_.seq, &seen_i3_},
         {"theme", theme_.seq, &seen_theme_},
+        {"weather", weather_.seq, &seen_weather_},
+        {"zones", zones_.seq, &seen_zones_},
     };
     for (const Item &item : items) {
         if (item.seen == nullptr || item.seq == *item.seen)
@@ -712,6 +795,9 @@ void DockController::load_realms()
         env.up_state_dir = up_state;
 
     LoadResult loaded = load_plugins(env);
+    config_ = loaded.config;
+    sample_zones();
+    arm_weather();
     if (loaded.config.invalid)
         std::fprintf(stderr, "upquick: config.json invalid\n");
     for (const auto &action : loaded.config.actions)
@@ -805,6 +891,7 @@ void DockController::load_realms()
         if ((status == JsStart::Ready || status == JsStart::HookError) && realm->alive())
             realms_.push_back(std::move(realm));
     }
+    publish();
 }
 
 void DockController::activate_slot(const std::string &slot)
