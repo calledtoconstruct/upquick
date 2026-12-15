@@ -217,8 +217,12 @@ Fd open_absolute_dir(const std::string &absolute)
         if (part.empty())
             continue;
         const int next = open_directory(fd.get(), part);
-        if (next < 0)
+        if (next < 0) {
+            const int saved = errno;
+            fd = Fd();
+            errno = saved;
             return Fd();
+        }
         fd = Fd(next);
     }
     return fd;
@@ -614,7 +618,9 @@ ReadFile read_nofollow_file(const std::string &absolute, std::size_t cap)
     Fd dir = open_absolute_dir(parent);
     if (dir.get() < 0) {
         ReadFile result;
-        result.symlink = errno == ELOOP;
+        // A directory symlink opened with O_DIRECTORY|O_NOFOLLOW is ENOTDIR
+        // on Linux. A final symlink is ELOOP. Both are a rejected link.
+        result.symlink = errno == ELOOP || errno == ENOTDIR;
         return result;
     }
     return read_nofollow_at(dir.get(), name, cap);
