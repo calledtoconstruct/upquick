@@ -135,8 +135,11 @@ LoaderEnv env_at(const std::string &root)
 
 bool prepare_env(const LoaderEnv &env)
 {
-    return make_dir(env.home) && make_dir(env.home + "/.config") && make_dir(env.home + "/.config/upquick")
-        && make_dir(env.user_root) && make_dir(env.first_party_root) && make_dir(env.home + "/.local")
+    const std::size_t slash = env.first_party_root.rfind('/');
+    const bool share = slash != std::string::npos && make_dir(env.first_party_root.substr(0, slash));
+    return share && make_dir(env.home) && make_dir(env.home + "/.config")
+        && make_dir(env.home + "/.config/upquick") && make_dir(env.user_root)
+        && make_dir(env.first_party_root) && make_dir(env.home + "/.local")
         && make_dir(env.xdg_state_home) && make_dir(env.xdg_data_home) && make_dir(env.up_state_dir);
 }
 
