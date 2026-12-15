@@ -20,16 +20,30 @@ workflow:
 .build:
   stage: build
   image: archlinux:latest
-  # GitLab's external URL is http://mariupol, which the job container cannot
-  # resolve. Point that name at the docker gateway so the fetch reaches the
-  # host's published port 80.
+  # GitLab's external URL is http://mariupol, which this container cannot
+  # resolve. Map that name to the first address that accepts port 80.
   hooks:
     pre_get_sources_script:
       - |
         hex=$(awk '$2 == "00000000" { print $3; exit }' /proc/net/route)
+        gw=""
         if [ -n "$hex" ]; then
-          ip=$(printf '%d.%d.%d.%d' "0x${hex:6:2}" "0x${hex:4:2}" "0x${hex:2:2}" "0x${hex:0:2}")
-          printf '%s mariupol\n' "$ip" >> /etc/hosts
+          gw=$(printf '%d.%d.%d.%d' "0x${hex:6:2}" "0x${hex:4:2}" "0x${hex:2:2}" "0x${hex:0:2}")
+        fi
+        pick=""
+        for ip in 100.111.189.13 192.168.84.82 "$gw" 172.17.0.1 172.18.0.1; do
+          if [ -z "$ip" ]; then
+            continue
+          fi
+          if timeout 2 bash -c "echo >/dev/tcp/${ip}/80"; then
+            pick=$ip
+            echo "ci clone host ${ip}"
+            break
+          fi
+          echo "ci clone skip ${ip}"
+        done
+        if [ -n "$pick" ]; then
+          printf '%s mariupol\n' "$pick" >> /etc/hosts
         fi
   script:
     - mkdir -p .cache/pacman
