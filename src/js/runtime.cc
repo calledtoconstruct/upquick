@@ -369,6 +369,25 @@ bool put_thrower(JSContext *ctx, JSValueConst obj, const char *name, JSValueCons
     return define_value(ctx, obj, name, JS_DupValue(ctx, thrower), JS_PROP_THROW);
 }
 
+// quickjs-ng 0.18 adds Promise and AsyncDisposableStack as globals from
+// JS_AddIntrinsicPromise. The plugin global does not keep them.
+bool drop_global(JSContext *ctx, JSValueConst global, const char *name)
+{
+    JSAtom atom = JS_NewAtom(ctx, name);
+    if (atom == JS_ATOM_NULL)
+        return false;
+    const int removed = JS_DeleteProperty(ctx, global, atom, JS_PROP_THROW);
+    JS_FreeAtom(ctx, atom);
+    if (removed <= 0)
+        return false;
+    JSValue left = JS_GetPropertyStr(ctx, global, name);
+    if (JS_IsException(left))
+        return false;
+    const bool gone = JS_IsUndefined(left);
+    JS_FreeValue(ctx, left);
+    return gone;
+}
+
 bool replace_if_function(JSContext *ctx, JSValueConst obj, const char *name, JSValueConst thrower)
 {
     JSValue current = JS_GetPropertyStr(ctx, obj, name);
@@ -1571,7 +1590,13 @@ bool JsRealm::State::boot()
     if (ctx == nullptr)
         return false;
     JS_SetContextOpaque(ctx, owner);
-    if (JS_AddIntrinsicBaseObjects(ctx) != 0 || JS_AddIntrinsicJSON(ctx) != 0 || JS_AddIntrinsicEval(ctx) != 0)
+    // 0.18 installs the finalizers for promise and async-generator objects
+    // only from JS_AddIntrinsicPromise. import() and an async generator
+    // expression still allocate those objects. Freeing them without the
+    // finalizer leaves a GC object, and JS_FreeRuntime aborts. seal()
+    // removes the Promise and AsyncDisposableStack globals this adds.
+    if (JS_AddIntrinsicBaseObjects(ctx) != 0 || JS_AddIntrinsicPromise(ctx) != 0 || JS_AddIntrinsicJSON(ctx) != 0
+        || JS_AddIntrinsicEval(ctx) != 0)
         return false;
     return true;
 }
@@ -1596,11 +1621,17 @@ bool JsRealm::State::seal()
     if (ok)
         ok = replace_if_function(ctx, global, "GeneratorFunction", base);
     if (ok)
+        ok = replace_if_function(ctx, global, "AsyncFunction", base);
+    if (ok)
         ok = replace_if_function(ctx, global, "AsyncGeneratorFunction", base);
     if (ok)
         ok = probe_constructor(ctx, "(function*(){})", base, true);
     if (ok)
+        ok = probe_constructor(ctx, "(async function(){})", base, false);
+    if (ok)
         ok = probe_constructor(ctx, "(async function*(){})", base, false);
+    if (ok)
+        ok = drop_global(ctx, global, "Promise") && drop_global(ctx, global, "AsyncDisposableStack");
     JS_FreeValue(ctx, base);
     if (!JS_IsException(function_proto))
         JS_FreeValue(ctx, function_proto);
