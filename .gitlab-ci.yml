@@ -20,6 +20,17 @@ workflow:
 .build:
   stage: build
   image: archlinux:latest
+  # GitLab's external URL is http://mariupol, which the job container cannot
+  # resolve. Point that name at the docker gateway so the fetch reaches the
+  # host's published port 80.
+  hooks:
+    pre_get_sources_script:
+      - |
+        hex=$(awk '$2 == "00000000" { print $3; exit }' /proc/net/route)
+        if [ -n "$hex" ]; then
+          ip=$(printf '%d.%d.%d.%d' "0x${hex:6:2}" "0x${hex:4:2}" "0x${hex:2:2}" "0x${hex:0:2}")
+          printf '%s mariupol\n' "$ip" >> /etc/hosts
+        fi
   script:
     - mkdir -p .cache/pacman
     - pacman -Sy --noconfirm archlinux-keyring
