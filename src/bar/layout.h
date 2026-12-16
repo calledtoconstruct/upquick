@@ -87,6 +87,14 @@ public:
 };
 
 std::string weather_label(bool available, const std::string &text);
-BarRow build_bar_row(const BarFacts &facts);
+// Left to right. An empty request uses this order. Named items move, and any
+// plugin left out stays, in this order, after the ones that were named.
+std::vector<std::string> builtin_plugin_order();
+std::vector<std::string> parse_plugin_order(const std::string &text);
+std::vector<std::string> resolve_plugin_order(const std::vector<std::string> &requested);
+std::vector<std::string> plugin_order_from_paths(const std::string &user_path,
+                                                 const std::string &system_path);
+std::vector<std::string> load_plugin_order();
+BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plugin_order = {});
 ClickResult module_click(const std::string &id);
 PressResult module_press(const std::string &id, bool slot_loaded = false);

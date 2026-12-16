@@ -12,9 +12,13 @@
 #include "data/volume.h"
 
 #include <cstdio>
+#include <fstream>
 #include <set>
 #include <string>
 #include <vector>
+
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace {
 
@@ -519,6 +523,33 @@ void check_row()
                {"cpu", "memory", "filesystem", "network", "volume", "battery", "weather", "world-clock",
                 "date"},
                "right order", __LINE__);
+    const std::vector<std::string> parsed = parse_plugin_order("date\n# note\nvolume\nnope\nvolume\n");
+    expect(parsed == std::vector<std::string>{"date", "volume"}, "order file keeps known plugins", __LINE__);
+    const BarRow custom = build_bar_row(facts, {"date", "volume"});
+    expect_ids(ids_of(custom.right),
+               {"cpu", "memory", "filesystem", "network", "date", "volume", "battery", "weather",
+                "world-clock"},
+               "named plugins move and the rest stay", __LINE__);
+    const std::string dir = "/tmp/upquick-bar-order-" + std::to_string(::getpid());
+    ::mkdir(dir.c_str(), 0700);
+    const std::string user_file = dir + "/user";
+    const std::string system_file = dir + "/system";
+    {
+        std::ofstream output(system_file);
+        output << "date\nvolume\n";
+    }
+    const std::vector<std::string> from_system = plugin_order_from_paths(user_file, system_file);
+    expect(!from_system.empty() && from_system.front() == "date", "system order is the default", __LINE__);
+    {
+        std::ofstream output(user_file);
+        output << "weather\n";
+    }
+    const std::vector<std::string> from_user = plugin_order_from_paths(user_file, system_file);
+    expect(!from_user.empty() && from_user.front() == "weather", "a person's order replaces the default",
+           __LINE__);
+    ::unlink(user_file.c_str());
+    ::unlink(system_file.c_str());
+    ::rmdir(dir.c_str());
 
     const std::vector<std::string> numbers = texts_of(row.left, "workspace");
     expect(numbers == std::vector<std::string>{"1", "3", "10"}, "paint index, not a renumbered position",

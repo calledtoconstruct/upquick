@@ -394,7 +394,7 @@ void DockController::publish()
     facts.theme = theme_;
     facts.weather_available = weather_.available;
     facts.weather_text = weather_.text;
-    const BarRow row = build_bar_row(facts);
+    const BarRow row = build_bar_row(facts, load_plugin_order());
     bar_->set_row(row);
     if (surface_ != nullptr)
         surface_->set_theme(row.background, row.accent);

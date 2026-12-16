@@ -1,5 +1,11 @@
 #include "bar/layout.h"
 
+#include <cctype>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <string>
+
 namespace {
 
 ModuleView plain(const std::string &id, const char *icon, const std::string &text,
@@ -20,7 +26,127 @@ bool card_slot(const std::string &id)
     return id == "date" || id == "volume" || id == "weather" || id == "world-clock" || id == "battery";
 }
 
+std::string trim_copy(const std::string &text)
+{
+    std::size_t start = 0;
+    while (start < text.size() && std::isspace(static_cast<unsigned char>(text[start])) != 0)
+        ++start;
+    std::size_t end = text.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(text[end - 1])) != 0)
+        --end;
+    return text.substr(start, end - start);
+}
+
+bool listed_id(const std::vector<std::string> &ids, const std::string &id)
+{
+    for (const std::string &entry : ids) {
+        if (entry == id)
+            return true;
+    }
+    return false;
+}
+
+ModuleView plugin_module(const std::string &id, const BarFacts &facts, const BarRow &row)
+{
+    if (id == "volume") {
+        const bool urgent = volume_label_urgent(facts.volume);
+        return plain("volume", kIconVolume, volume_label(facts.volume), urgent ? row.urgent : row.accent,
+                     urgent ? row.urgent : row.foreground);
+    }
+    if (id == "battery") {
+        const bool urgent = battery_label_urgent(facts.battery);
+        return plain("battery", kIconBattery, battery_label(facts.battery), row.accent,
+                     urgent ? row.urgent : row.foreground);
+    }
+    if (id == "weather") {
+        return plain("weather", nullptr, weather_label(facts.weather_available, facts.weather_text), "",
+                     row.foreground);
+    }
+    if (id == "world-clock")
+        return plain("world-clock", nullptr, kWorldLabel, "", row.foreground);
+    return plain("date", kIconDate, date_label(facts.time), row.accent, row.foreground);
+}
+
+std::string read_order_file(const std::string &path)
+{
+    if (path.empty())
+        return {};
+    std::ifstream input(path);
+    if (!input)
+        return {};
+    std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    if (text.size() > 4096)
+        text.resize(4096);
+    return text;
+}
+
 } // namespace
+
+std::vector<std::string> builtin_plugin_order()
+{
+    return {"volume", "battery", "weather", "world-clock", "date"};
+}
+
+std::vector<std::string> parse_plugin_order(const std::string &text)
+{
+    std::vector<std::string> order;
+    std::string line;
+    for (std::size_t index = 0; index <= text.size(); ++index) {
+        if (index != text.size() && text[index] != '\n') {
+            if (text[index] != '\r')
+                line.push_back(text[index]);
+            continue;
+        }
+        std::string item = trim_copy(line);
+        line.clear();
+        if (item.empty() || item[0] == '#')
+            continue;
+        const std::size_t space = item.find_first_of(" \t");
+        if (space != std::string::npos)
+            item.resize(space);
+        if (!card_slot(item) || listed_id(order, item))
+            continue;
+        order.push_back(item);
+    }
+    return order;
+}
+
+std::vector<std::string> resolve_plugin_order(const std::vector<std::string> &requested)
+{
+    std::vector<std::string> order;
+    for (const std::string &id : requested) {
+        if (!card_slot(id) || listed_id(order, id))
+            continue;
+        order.push_back(id);
+    }
+    for (const std::string &id : builtin_plugin_order()) {
+        if (!listed_id(order, id))
+            order.push_back(id);
+    }
+    return order;
+}
+
+std::vector<std::string> plugin_order_from_paths(const std::string &user_path, const std::string &system_path)
+{
+    const std::vector<std::string> user = parse_plugin_order(read_order_file(user_path));
+    if (!user.empty())
+        return resolve_plugin_order(user);
+    const std::vector<std::string> system = parse_plugin_order(read_order_file(system_path));
+    if (!system.empty())
+        return resolve_plugin_order(system);
+    return builtin_plugin_order();
+}
+
+std::vector<std::string> load_plugin_order()
+{
+    std::string user;
+    const char *config = std::getenv("XDG_CONFIG_HOME");
+    if (config != nullptr && config[0] != '\0')
+        user = std::string(config) + "/upquick/bar-order";
+    else if (const char *home = std::getenv("HOME"); home != nullptr && home[0] != '\0')
+        user = std::string(home) + "/.config/upquick/bar-order";
+    return plugin_order_from_paths(user, "/usr/local/share/upquick/bar-order");
+}
 
 std::string weather_label(bool available, const std::string &text)
 {
@@ -68,7 +194,7 @@ PressResult module_press(const std::string &id, bool slot_loaded)
     return result;
 }
 
-BarRow build_bar_row(const BarFacts &facts)
+BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plugin_order)
 {
     const ThemeSnapshot theme = facts.theme.available ? facts.theme : default_theme(0);
     BarRow row;
@@ -128,24 +254,7 @@ BarRow build_bar_row(const BarFacts &facts)
                               network_urgent ? row.urgent : row.accent,
                               network_urgent ? row.urgent : row.foreground));
 
-    const bool volume_urgent = volume_label_urgent(facts.volume);
-    row.right.push_back(plain("volume", kIconVolume, volume_label(facts.volume),
-                              volume_urgent ? row.urgent : row.accent,
-                              volume_urgent ? row.urgent : row.foreground));
-
-    const bool battery_urgent = battery_label_urgent(facts.battery);
-    row.right.push_back(plain("battery", kIconBattery, battery_label(facts.battery), row.accent,
-                              battery_urgent ? row.urgent : row.foreground));
-
-    // Bar text only. The forecast client lives in the dock. A weather push
-    // does not enter the plugin while this card is closed.
-    row.right.push_back(
-        plain("weather", nullptr, weather_label(facts.weather_available, facts.weather_text), "",
-              row.foreground));
-
-    // Fixed word. A zones push is not this label, and it does not tick.
-    row.right.push_back(plain("world-clock", nullptr, kWorldLabel, "", row.foreground));
-
-    row.right.push_back(plain("date", kIconDate, date_label(facts.time), row.accent, row.foreground));
+    for (const std::string &id : resolve_plugin_order(plugin_order))
+        row.right.push_back(plugin_module(id, facts, row));
     return row;
 }
