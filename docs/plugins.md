@@ -34,7 +34,7 @@ First-party cards live in `/usr/local/share/upquick/plugins/<id>/`, or under `$U
 - `surface.onDraw = function (ctx) { ... }` paints. `ctx.width` and `ctx.height` are the grant.
 - `shell.data.get("weather")` reads the latest snapshot. `shell.data.subscribe("weather", function () {})` asks the shell to call back while this card is mapped.
 
-There is no `std`, no `os`, no `eval`, and no `Function` constructor. A card cannot compile a string. `invoke` is for shell actions such as the volume card's mute control, at most four times a second.
+There is no `std`, no `os`, no `eval`, and no `Function` constructor. A card cannot compile a string. `invoke` is for shell actions such as the volume card's mute control, at most four times a second. A pointer drag's `volume-set-N` calls are not in that four-per-second window. A second `invoke` in the same pointer event still is refused.
 
 While the card is closed, snapshot updates do not enter the runtime. The weather and world-clock bars are shell text. Opening the card reads the current snapshot with `get`.
 
@@ -59,6 +59,8 @@ The first-party card is the pattern: subscribe to `weather` and `theme`, request
 ## World clock
 
 `zones` in the same config file is at most six `{ "label", "tz" }` objects. An absent key uses UTC, New York (`America/New_York`), and Tokyo (`Asia/Tokyo`). A name must look like an IANA id. `EST5EDT` is rejected. `Etc/GMT+5` is accepted. The snapshot is `{ source, seq, available, zones: [{ label, hour, minute, text, dayOffset }] }`. `text` is `HH:MM`. `dayOffset` is -1, 0, or 1 against the local date. There is no zone path and no `epochMs`.
+
+The first-party card paints the first three entries. Each column is the city name, a round dial, and a 7-segment `HH:MM` under the dial. List the three cities you want first in `zones`. The card asks for 468 by 276.
 
 ## Theme
 

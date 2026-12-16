@@ -30,8 +30,13 @@
 #include <cstring>
 #include <string>
 #include <utility>
+#include <vector>
 
+#include <dirent.h>
+#include <fcntl.h>
 #include <poll.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <xcb/randr.h>
 #include <xcb/xcb.h>
 
@@ -119,6 +124,134 @@ std::string i3_socket_path(xcb_connection_t *connection, xcb_window_t root)
     if (env == nullptr)
         return {};
     return env;
+}
+
+std::vector<int> disk_terminal_pids()
+{
+    std::vector<int> pids;
+    DIR *dir = ::opendir("/proc");
+    if (dir == nullptr)
+        return pids;
+    const uid_t uid = ::getuid();
+    while (const dirent *entry = ::readdir(dir)) {
+        if (entry->d_name[0] < '1' || entry->d_name[0] > '9')
+            continue;
+        const std::string proc = std::string("/proc/") + entry->d_name;
+        struct stat st {};
+        if (::stat(proc.c_str(), &st) != 0 || st.st_uid != uid)
+            continue;
+        const int fd = ::open((proc + "/cmdline").c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0)
+            continue;
+        char buf[4096];
+        const ssize_t n = ::read(fd, buf, sizeof buf);
+        ::close(fd);
+        if (n <= 0)
+            continue;
+        if (!disk_terminal_cmdline(std::string(buf, static_cast<std::size_t>(n))))
+            continue;
+        const int pid = std::atoi(entry->d_name);
+        if (pid > 0)
+            pids.push_back(pid);
+    }
+    ::closedir(dir);
+    return pids;
+}
+
+xcb_atom_t intern_atom(xcb_connection_t *connection, const char *name)
+{
+    if (connection == nullptr || name == nullptr)
+        return XCB_ATOM_NONE;
+    xcb_intern_atom_cookie_t cookie =
+        xcb_intern_atom(connection, 0, static_cast<std::uint16_t>(std::strlen(name)), name);
+    xcb_intern_atom_reply_t *reply = xcb_intern_atom_reply(connection, cookie, nullptr);
+    if (reply == nullptr)
+        return XCB_ATOM_NONE;
+    const xcb_atom_t atom = reply->atom;
+    std::free(reply);
+    return atom;
+}
+
+std::vector<xcb_window_t> client_list(xcb_connection_t *connection, xcb_window_t root, xcb_atom_t atom)
+{
+    std::vector<xcb_window_t> windows;
+    if (connection == nullptr || root == XCB_NONE || atom == XCB_ATOM_NONE)
+        return windows;
+    xcb_get_property_cookie_t cookie = xcb_get_property(connection, 0, root, atom, XCB_ATOM_WINDOW, 0, 1024);
+    xcb_get_property_reply_t *reply = xcb_get_property_reply(connection, cookie, nullptr);
+    if (reply == nullptr)
+        return windows;
+    const int length = xcb_get_property_value_length(reply);
+    if (reply->format == 32 && length >= static_cast<int>(sizeof(xcb_window_t))) {
+        const int count = length / static_cast<int>(sizeof(xcb_window_t));
+        const auto *values = static_cast<const xcb_window_t *>(xcb_get_property_value(reply));
+        windows.assign(values, values + count);
+    }
+    std::free(reply);
+    return windows;
+}
+
+int window_pid(xcb_connection_t *connection, xcb_window_t window, xcb_atom_t atom)
+{
+    if (connection == nullptr || window == XCB_NONE || atom == XCB_ATOM_NONE)
+        return 0;
+    xcb_get_property_cookie_t cookie = xcb_get_property(connection, 0, window, atom, XCB_ATOM_CARDINAL, 0, 1);
+    xcb_get_property_reply_t *reply = xcb_get_property_reply(connection, cookie, nullptr);
+    if (reply == nullptr)
+        return 0;
+    int pid = 0;
+    if (reply->format == 32 && xcb_get_property_value_length(reply) >= 4) {
+        const auto *value = static_cast<const std::uint32_t *>(xcb_get_property_value(reply));
+        if (value[0] > 0 && value[0] < 0x80000000u)
+            pid = static_cast<int>(value[0]);
+    }
+    std::free(reply);
+    return pid;
+}
+
+xcb_window_t disk_terminal_window(xcb_connection_t *connection, xcb_window_t root)
+{
+    if (connection == nullptr || root == XCB_NONE || xcb_connection_has_error(connection) != 0)
+        return XCB_NONE;
+    const std::vector<int> pids = disk_terminal_pids();
+    if (pids.empty())
+        return XCB_NONE;
+    const xcb_atom_t list_atom = intern_atom(connection, "_NET_CLIENT_LIST");
+    const xcb_atom_t pid_atom = intern_atom(connection, "_NET_WM_PID");
+    if (list_atom == XCB_ATOM_NONE || pid_atom == XCB_ATOM_NONE)
+        return XCB_NONE;
+    for (xcb_window_t window : client_list(connection, root, list_atom)) {
+        const int pid = window_pid(connection, window, pid_atom);
+        if (pid <= 0)
+            continue;
+        for (int candidate : pids) {
+            if (candidate == pid)
+                return window;
+        }
+    }
+    return XCB_NONE;
+}
+
+bool activate_window(xcb_connection_t *connection, xcb_window_t root, xcb_window_t window)
+{
+    if (connection == nullptr || root == XCB_NONE || window == XCB_NONE)
+        return false;
+    const xcb_atom_t atom = intern_atom(connection, "_NET_ACTIVE_WINDOW");
+    if (atom == XCB_ATOM_NONE)
+        return false;
+    xcb_client_message_event_t event{};
+    event.response_type = XCB_CLIENT_MESSAGE;
+    event.format = 32;
+    event.window = window;
+    event.type = atom;
+    event.data.data32[0] = 1;
+    event.data.data32[1] = XCB_CURRENT_TIME;
+    event.data.data32[2] = 0;
+    xcb_send_event(connection, 0, root,
+                   XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY,
+                   reinterpret_cast<const char *>(&event));
+    xcb_flush(connection);
+    return true;
 }
 
 } // namespace
@@ -447,6 +580,26 @@ void DockController::start_timers()
 
 void DockController::run_command(const std::string &id)
 {
+    // The storage item is one window. Focus it when it is already open.
+    if (id == "disk-usage" && !actions_.uses_replacement("disk-usage")) {
+        xcb_connection_t *connection = nullptr;
+        if (qApp != nullptr) {
+            auto *x11 = qApp->nativeInterface<QNativeInterface::QX11Application>();
+            connection = x11 == nullptr ? nullptr : x11->connection();
+        }
+        const xcb_window_t root = connection == nullptr
+            ? XCB_NONE
+            : root_window(connection, screen_number_from_display(std::getenv("DISPLAY")));
+        const std::string path = i3_socket_path(connection, root);
+        if (i3_focus_instance(path, "up-disk"))
+            return;
+        const xcb_window_t window = disk_terminal_window(connection, root);
+        if (window != XCB_NONE) {
+            if (!i3_focus_x_window(path, static_cast<long long>(window)))
+                activate_window(connection, root, window);
+            return;
+        }
+    }
     actions_.run(id, passwd_home());
 }
 
@@ -749,13 +902,19 @@ void DockController::run_internal(const std::string &id)
     VolumeSink sink = pulse_->sink();
     if (!sink.present)
         return;
-    if (id == "volume-up")
+    int level = 0;
+    if (volume_level_id(id, &level))
+        volume_set(&sink, level);
+    else if (id == "volume-up")
         volume_change(&sink, 5);
     else if (id == "volume-down")
         volume_change(&sink, -5);
     else if (id == "volume-toggle-mute")
         volume_toggle_mute(&sink);
     else
+        return;
+    const VolumeSink &current = pulse_->sink();
+    if (current.present && current.percent == sink.percent && current.muted == sink.muted)
         return;
     pulse_->set_local(sink);
     pulse_->apply(sink);
@@ -994,6 +1153,27 @@ void DockController::take_pointer(QObject *watched, QEvent *event)
             *y = cy;
         return true;
     };
+    if (event->type() == QEvent::MouseMove) {
+        auto *mouse = static_cast<QMouseEvent *>(event);
+        if ((mouse->buttons() & Qt::LeftButton) == 0)
+            return;
+        if (content_w <= 0 || content_h <= 0)
+            return;
+        double x = mouse->position().x() - static_cast<double>(kChromeLeft);
+        double y = mouse->position().y() - static_cast<double>(kChromeTop);
+        if (x < 0.0)
+            x = 0.0;
+        if (y < 0.0)
+            y = 0.0;
+        const double x_max = static_cast<double>(content_w - 1);
+        const double y_max = static_cast<double>(content_h - 1);
+        if (x > x_max)
+            x = x_max;
+        if (y > y_max)
+            y = y_max;
+        realm->pointer_card("move", "left", x, y, 0);
+        return;
+    }
     if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease) {
         auto *mouse = static_cast<QMouseEvent *>(event);
         if (mouse->button() != Qt::LeftButton)

@@ -3,7 +3,13 @@
 
 #include <quickjs.h>
 
+#include <QApplication>
+#include <QColor>
+#include <QImage>
+
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -205,15 +211,299 @@ function ask() {
                "later draw keeps the settled size", __LINE__);
 }
 
+std::string read_text(const char *path)
+{
+    std::ifstream in(path);
+    if (!in)
+        return {};
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+std::string volume_plugin()
+{
+    const std::string direct = read_text("plugins/volume/main.js");
+    if (!direct.empty())
+        return direct;
+    return read_text("../../plugins/volume/main.js");
+}
+
+void expect_last(const std::vector<std::string> &ids, const char *wanted, const char *text, int line)
+{
+    if (ids.empty()) {
+        fail(line, text);
+        return;
+    }
+    expect_str(ids.back(), wanted, text, line);
+}
+
+void check_volume_level_rate()
+{
+    std::vector<std::string> levels;
+    ActionRunner actions;
+    actions.hook = ignore_spawn;
+    JsRealm realm("volume", "volume");
+    realm.bind_actions(&actions, "/tmp");
+    realm.bind_internal([&levels](const std::string &id) { levels.push_back(id); });
+    const char *source = R"JS(
+var last = "";
+var mode = "one";
+function onPointer() {
+  if (mode === "two") {
+    try { shell.invoke("volume-set-40"); last = "ok"; }
+    catch (e) { last = e && e.name ? e.name : "other"; }
+    try { shell.invoke("volume-set-41"); last = last + "ran"; }
+    catch (e) { last = last + (e && e.name ? e.name : "y"); }
+    return;
+  }
+  try { shell.invoke("volume-set-40"); last = "ok"; }
+  catch (e) { last = e && e.name ? e.name : "other"; }
+}
+function step() {
+  try { shell.invoke("volume-set-7"); last = "ok"; }
+  catch (e) { last = e && e.name ? e.name : "other"; }
+}
+function bad() {
+  try { shell.invoke("volume-set-101"); last = "ok"; }
+  catch (e) { last = e && e.name ? e.name : "other"; }
+}
+)JS";
+    expect(realm.start(source, "main.js", {}) == JsStart::Ready, "level script loads", __LINE__);
+    for (int i = 0; i < 6; ++i)
+        expect(realm.call_hook("onPointer"), "pointer level hook", __LINE__);
+    expect_str(realm.global_string("last"), "ok", "pointer drag is not limited to four a second", __LINE__);
+    expect(levels.size() == 6, "six pointer sets run", __LINE__);
+    expect(realm.eval_hook("mode = \"two\";", "mode.js"), "switch the pointer hook to two sets", __LINE__);
+    expect(realm.call_hook("onPointer"), "second set in one pointer hook", __LINE__);
+    expect_str(realm.global_string("last"), "okCommandRate", "one level set per pointer hook", __LINE__);
+    expect(levels.size() == 7, "the second set in the hook does not run", __LINE__);
+    for (int i = 0; i < 4; ++i)
+        expect(realm.call_hook("step"), "non-pointer level hook", __LINE__);
+    expect_str(realm.global_string("last"), "ok", "four level sets from another hook run", __LINE__);
+    expect(realm.call_hook("step"), "fifth non-pointer level", __LINE__);
+    expect_str(realm.global_string("last"), "CommandRate", "a level set outside the pointer hook stays capped",
+               __LINE__);
+    expect(realm.call_hook("bad"), "illegal level hook", __LINE__);
+    expect_str(realm.global_string("last"), "UnknownCommand", "volume-set-101 is not a command", __LINE__);
+    expect(realm.alive(), "level rate leaves the runtime loaded", __LINE__);
+}
+
+void check_volume_card()
+{
+    const std::string source = volume_plugin();
+    expect(!source.empty(), "volume plugin source is readable", __LINE__);
+    if (source.empty())
+        return;
+    std::vector<std::string> actions_run;
+    ActionRunner actions;
+    actions.hook = ignore_spawn;
+    JsRealm realm("volume", "volume");
+    realm.bind_actions(&actions, "/tmp");
+    realm.bind_internal([&actions_run](const std::string &id) { actions_run.push_back(id); });
+    realm.bind_snapshot([](const std::string &name) {
+        if (name == "volume")
+            return std::string(
+                "{\"source\":\"volume\",\"seq\":1,\"available\":true,\"percent\":40,\"muted\":false}");
+        if (name == "theme")
+            return std::string("{\"source\":\"theme\",\"seq\":1,\"available\":true,\"background\":\"#1e1e2e\","
+                               "\"foreground\":\"#cdd6f4\",\"accent\":\"#89b4fa\",\"urgent\":\"#f38ba8\","
+                               "\"fontSize\":13}");
+        return std::string();
+    });
+    realm.bind_grant([](double width, double height, bool) {
+        JsGrant grant;
+        grant.width = static_cast<int>(width);
+        grant.height = static_cast<int>(height);
+        return grant;
+    });
+    expect(realm.start(source, "main.js", {}) == JsStart::Ready, "volume card loads", __LINE__);
+    const JsRealm::CardOpen card = realm.begin_card();
+    expect(!card.closed, "volume card opens", __LINE__);
+    expect(card.width == 420 && card.height == 196, "volume card is larger than the old 240 by 120", __LINE__);
+    realm.note_opened();
+
+    // layout(420, 196): track x=80 width=260, hit y=54 height=52, minus (16,54), plus (352,54), mute (184,128).
+    realm.pointer_card("down", "left", 145, 80, 0);
+    expect_last(actions_run, "volume-set-25", "click on the left of the slider sets that level", __LINE__);
+    realm.pointer_card("move", "left", 275, 80, 0);
+    expect_last(actions_run, "volume-set-75", "drag moves the level", __LINE__);
+    realm.pointer_card("up", "left", 340, 80, 0);
+    expect_last(actions_run, "volume-set-100", "release sets the level under the pointer", __LINE__);
+    const std::size_t after_drag = actions_run.size();
+    realm.pointer_card("down", "left", 378, 80, 0);
+    expect(actions_run.size() == after_drag, "pressing plus does not step yet", __LINE__);
+    realm.pointer_card("up", "left", 378, 80, 0);
+    expect_last(actions_run, "volume-up", "plus steps the volume up", __LINE__);
+    realm.pointer_card("up", "left", 42, 80, 0);
+    expect_last(actions_run, "volume-down", "minus steps the volume down", __LINE__);
+    realm.pointer_card("up", "left", 210, 154, 0);
+    expect_last(actions_run, "volume-toggle-mute", "mute still toggles", __LINE__);
+    const std::size_t before_hover = actions_run.size();
+    realm.pointer_card("move", "left", 275, 80, 0);
+    expect(actions_run.size() == before_hover, "a move without a drag does not set the level", __LINE__);
+    for (int i = 0; i < 6; ++i)
+        realm.pointer_card("down", "left", 210, 80, 0);
+    expect(actions_run.size() == before_hover + 6, "a drag is not stopped at four sets a second", __LINE__);
+    expect_last(actions_run, "volume-set-50", "the middle of the slider is 50", __LINE__);
+    expect(realm.alive(), "volume card stays loaded", __LINE__);
+}
+
+QImage straight(const QImage &image)
+{
+    return image.convertToFormat(QImage::Format_ARGB32);
+}
+
+void expect_near(const QImage &image, int x, int y, int rmin, int rmax, int bmin, int bmax, const char *text,
+                 int line)
+{
+    if (image.isNull() || x < 0 || y < 0 || x >= image.width() || y >= image.height()) {
+        fail(line, text);
+        return;
+    }
+    const QRgb pixel = image.pixel(x, y);
+    const int red = qRed(pixel);
+    const int blue = qBlue(pixel);
+    if (red >= rmin && red <= rmax && blue >= bmin && blue <= bmax)
+        return;
+    std::fprintf(stderr, "fail js_test.cc:%d: %s pixel %d,%d rgb %d,%d,%d\n", line, text, x, y, red,
+                 qGreen(pixel), blue);
+    ++g_failures;
+}
+
+bool any_near(const QImage &image, int x, int y0, int y1, int rmin, int rmax, int bmin, int bmax)
+{
+    for (int y = y0; y <= y1; ++y) {
+        if (y < 0 || y >= image.height() || x < 0 || x >= image.width())
+            continue;
+        const QRgb pixel = image.pixel(x, y);
+        if (qRed(pixel) >= rmin && qRed(pixel) <= rmax && qBlue(pixel) >= bmin && qBlue(pixel) <= bmax)
+            return true;
+    }
+    return false;
+}
+
+void check_circle_stroke()
+{
+    JsRealm realm("calendar", "date");
+    realm.bind_grant([](double width, double height, bool) {
+        JsGrant grant;
+        grant.width = static_cast<int>(width);
+        grant.height = static_cast<int>(height);
+        return grant;
+    });
+    QImage frame;
+    realm.bind_frame([&frame](QImage image, bool replace, bool) {
+        if (replace)
+            frame = image;
+    });
+    const char *source = R"JS(
+var bad = "missing";
+function load(shell) {
+  shell.onSurface = function (surface) {
+    surface.onDraw = function (ctx) {
+      ctx.fill("#000000");
+      ctx.fillCircle(20, 20, 8, "#ff0000");
+      ctx.strokeCircle(60, 20, 10, "#00ff00", 3);
+      ctx.strokeLine(10, 50, 70, 50, "#0000ff", 4);
+      try { ctx.strokeCircle(4, 4, 0, "#ffffff"); bad = "called"; }
+      catch (e) { bad = e && e.name ? e.name : "other"; }
+    };
+    surface.requestSize({ width: 80, height: 64 });
+  };
+}
+)JS";
+    expect(realm.start(source, "main.js", {}) == JsStart::Ready, "circle script loads", __LINE__);
+    const JsRealm::CardOpen card = realm.begin_card();
+    expect(!card.closed && card.width == 80 && card.height == 64, "circle card size", __LINE__);
+    realm.note_opened();
+    realm.draw_card();
+    expect_str(realm.global_string("bad"), "RangeError", "a zero radius is RangeError", __LINE__);
+    const QImage image = straight(frame);
+    expect(image.width() == 80 && image.height() == 64, "circle frame is 80 by 64", __LINE__);
+    expect_near(image, 20, 20, 200, 255, 0, 40, "fillCircle paints the center", __LINE__);
+    expect_near(image, 60, 20, 0, 40, 0, 40, "strokeCircle leaves the center empty", __LINE__);
+    expect(any_near(image, 60, 8, 12, 0, 80, 0, 80) && !image.isNull() && qGreen(image.pixel(60, 10)) > 180,
+           "strokeCircle paints the rim", __LINE__);
+    expect_near(image, 40, 50, 0, 40, 180, 255, "strokeLine paints the segment", __LINE__);
+    expect(realm.alive(), "a rejected radius leaves the card loaded", __LINE__);
+}
+
+std::string clock_plugin()
+{
+    const std::string direct = read_text("plugins/world-clock/main.js");
+    if (!direct.empty())
+        return direct;
+    return read_text("../../plugins/world-clock/main.js");
+}
+
+void check_world_clock_card()
+{
+    const std::string source = clock_plugin();
+    expect(!source.empty(), "world clock plugin source is readable", __LINE__);
+    if (source.empty())
+        return;
+    JsRealm realm("world-clock", "world-clock");
+    realm.bind_snapshot([](const std::string &name) {
+        if (name == "zones")
+            return std::string(
+                "{\"source\":\"zones\",\"seq\":1,\"available\":true,\"zones\":["
+                "{\"label\":\"UTC\",\"hour\":10,\"minute\":30,\"text\":\"10:30\",\"dayOffset\":0},"
+                "{\"label\":\"New York\",\"hour\":5,\"minute\":30,\"text\":\"05:30\",\"dayOffset\":-1},"
+                "{\"label\":\"Tokyo\",\"hour\":19,\"minute\":30,\"text\":\"19:30\",\"dayOffset\":1},"
+                "{\"label\":\"Extra\",\"hour\":1,\"minute\":0,\"text\":\"01:00\",\"dayOffset\":0}"
+                "]}");
+        if (name == "theme")
+            return std::string("{\"source\":\"theme\",\"seq\":1,\"available\":true,\"background\":\"#1e1e2e\","
+                               "\"foreground\":\"#cdd6f4\",\"accent\":\"#89b4fa\",\"urgent\":\"#f38ba8\","
+                               "\"fontSize\":13}");
+        return std::string();
+    });
+    realm.bind_grant([](double width, double height, bool) {
+        JsGrant grant;
+        grant.width = static_cast<int>(width);
+        grant.height = static_cast<int>(height);
+        return grant;
+    });
+    QImage frame;
+    realm.bind_frame([&frame](QImage image, bool replace, bool) {
+        if (replace)
+            frame = image;
+    });
+    expect(realm.start(source, "main.js", {}) == JsStart::Ready, "world clock loads", __LINE__);
+    const JsRealm::CardOpen card = realm.begin_card();
+    expect(!card.closed, "world clock opens", __LINE__);
+    expect(card.width == 468 && card.height == 276, "world clock is 468 by 276", __LINE__);
+    realm.note_opened();
+    realm.draw_card();
+    const QImage image = straight(frame);
+    expect(image.width() == 468 && image.height() == 276, "world clock frame matches the card", __LINE__);
+    // Columns at 78, 234, and 390. Minute hands at :30 point down through y=128.
+    // The ring sits on y=40. The first digit's top segment is y=170.
+    const int centers[] = {78, 234, 390};
+    for (int center : centers) {
+        expect_near(image, center, 128, 100, 180, 200, 255, "minute hand is the accent", __LINE__);
+        expect(any_near(image, center, 38, 42, 170, 255, 180, 255), "dial ring is foreground", __LINE__);
+        expect_near(image, center, 70, 0, 60, 0, 80, "the dial face stays empty", __LINE__);
+    }
+    expect_near(image, 41, 170, 0, 100, 0, 140, "a 1 leaves the top segment dark", __LINE__);
+    expect_near(image, 197, 170, 100, 180, 200, 255, "a 0 lights the top segment", __LINE__);
+    expect(realm.alive(), "world clock stays loaded", __LINE__);
+}
+
 } // namespace
 
-int main()
+int main(int argc, char **argv)
 {
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    QApplication app(argc, argv);
     check_throwers_and_import();
     check_memory();
     check_interrupt_then_another_runtime();
     check_command_rate();
     check_ctx_size();
+    check_volume_level_rate();
+    check_volume_card();
+    check_circle_stroke();
+    check_world_clock_card();
     if (g_failures != 0) {
         std::fprintf(stderr, "upquick: js_test %d failed\n", g_failures);
         return 1;

@@ -9,7 +9,7 @@ Inputs: closed research on #1 and #3–#7, decisions for #8–#13 in this docume
 
 UpQuick is a Qt 6 process that replaces the Up polybar dock on X11 and i3. The shell creates every X window, paints the bar, and plays one short height reveal on a single popup. JavaScript plugins do not create windows. Each plugin is one `JSRuntime` from `quickjs-ng` (Arch extra), with a sealed host object and no POSIX or Qt bindings. A plugin draws into a content rectangle, asks for a content size in logical pixels, and reads plain snapshots the shell pushes.
 
-Version 1 keeps today's top bar: one monitor, 24 pt. The right-hand modules are `cpu`, `memory`, `filesystem`, `network`, `volume`, `battery`, `weather`, `world-clock`, and `date`. The shell paints every label. Five first-party plugins draw cards. The date card is a month readout. The volume card is level and mute. The weather, world-clock, battery, and calendar cards read snapshots the shell pushes and do not call `invoke`. The system menu still launches the existing script. `up-plugin` and `up-bundle` stay data and are not on the loader path.
+Version 1 keeps today's top bar: one monitor, 24 pt. The right-hand modules are `cpu`, `memory`, `filesystem`, `network`, `volume`, `battery`, `weather`, `world-clock`, and `date`. The shell paints every label. Five first-party plugins draw cards. The date card is a month readout. The volume card is a level slider, plus and minus, and mute. The weather, world-clock, battery, and calendar cards read snapshots the shell pushes and do not call `invoke`. The system menu still launches the existing script. `up-plugin` and `up-bundle` stay data and are not on the loader path.
 
 The proposal this design beats is one QuickJS runtime shared by the shell UI and every plugin. The shell UI is C++. Plugins do not share a runtime with the shell or with each other.
 
@@ -197,7 +197,7 @@ function load(shell) {
 }
 ```
 
-`invoke` accepts one token matching `[a-z0-9-]{1,64}`. A second argument throws `CommandArgs`. An unknown id throws `UnknownCommand`. An id with no binding throws `CommandUnbound`. Those throws do not `posix_spawn`, do not run an internal operation, and do not count as a command. `invoke` runs at most one stored command per hook call, and at most 4 commands per plugin per second. One command is one stored argv or one internal operation. The shell executes that stored argv with `posix_spawn` and no shell, or runs that internal operation, and returns `{ ok: true }`. It does not return output. `~` in a stored default argv is expanded from the passwd home, not by a shell. A further call in the same hook throws `CommandRate` and does not `posix_spawn` and does not run an internal operation. A call past 4 commands for that plugin in the same second throws `CommandRate` the same way. Neither `CommandRate` counts as a command. The 100 ms interrupt stays, and it is not the rate limit. `CommandRate` does not disable the runtime. Weather, world-clock, battery, and calendar do not call `invoke`. Volume's up, down, and mute actions use the same cap. The cap is per plugin hook call (`load`, a surface handler, or a subscription callback). A shell module click or label scroll is not a plugin hook call, is not this cap, and stays the #9 row. A user plugin that replaces a slot has this same `invoke`, not a private command API.
+`invoke` accepts one token matching `[a-z0-9-]{1,64}`. A second argument throws `CommandArgs`. An unknown id throws `UnknownCommand`. An id with no binding throws `CommandUnbound`. Those throws do not `posix_spawn`, do not run an internal operation, and do not count as a command. `invoke` runs at most one stored command per hook call, and at most 4 commands per plugin per second. One command is one stored argv or one internal operation. The shell executes that stored argv with `posix_spawn` and no shell, or runs that internal operation, and returns `{ ok: true }`. It does not return output. `~` in a stored default argv is expanded from the passwd home, not by a shell. A further call in the same hook throws `CommandRate` and does not `posix_spawn` and does not run an internal operation. A call past 4 commands for that plugin in the same second throws `CommandRate` the same way. Neither `CommandRate` counts as a command. The 100 ms interrupt stays, and it is not the rate limit. `CommandRate` does not disable the runtime. Weather, world-clock, battery, and calendar do not call `invoke`. Volume's up, down, and mute actions use the same cap. `volume-set-N` (`N` from 0 to 100, no leading zero) is internal too. From an `onPointer` hook it still counts as that hook's one command and does not count toward the 4-per-second window, so a drag can follow the pointer. From any other hook it uses that window. It is not an `actions` key. The cap is per plugin hook call (`load`, a surface handler, or a subscription callback). A shell module click or label scroll is not a plugin hook call, is not this cap, and stays the #9 row. A user plugin that replaces a slot has this same `invoke`, not a private command API.
 
 Surface handlers the plugin assigns: `onShow`, `onHide`, `onDestroy`, `onResize`, `onDraw`, `onPointer`. The plugin may call `surface.requestSize`, `surface.close`, and `surface.invalidate`.
 
@@ -220,6 +220,9 @@ surface.onDraw = (ctx) => {
   ctx.fill(color)
   ctx.fillRect(x, y, w, h, color)
   ctx.strokeRect(x, y, w, h, color, lineWidth) // lineWidth defaults to 1
+  ctx.fillCircle(x, y, radius, color)
+  ctx.strokeCircle(x, y, radius, color, lineWidth) // lineWidth defaults to 1
+  ctx.strokeLine(x1, y1, x2, y2, color, lineWidth) // lineWidth defaults to 1
   ctx.fillText(text, x, y, opts)
   ctx.measureText(text, opts)                  // { width, height }
   ctx.drawImage(assetId, x, y, w, h)           // w, h optional
@@ -233,20 +236,20 @@ Coordinates are logical pixels, origin at the top-left of the content rect, y do
 
 Colors are `#RRGGBB` or `#RRGGBBAA`. A bad color or text longer than 1024 characters throws `RangeError`. `drawImage` takes an asset id, not a path. The manifest may name up to 8 PNG files beside the script, no `..`. Each file is at most 64 KiB (65536 bytes) and each edge is at most 256 px, under the Decision #12 read cap. Reject a PNG before decode when the file is larger than 64 KiB, or unless both IHDR edges are in 1..256 (0 and a missing IHDR fail). The decoder reads the file descriptor from the loader open and does not open the path. For that decode, set Qt's image allocation limit to 1 MiB with `QImageReader::setAllocationLimit(1)`. Never pass 0. `QT_IMAGEIO_MAXALLOC` overrides that static limit, including with 0, so the size and IHDR rejects still run first and a crafted header cannot allocate hundreds of mebibytes. The shell decodes a PNG only when it is within both caps. A rejected asset fails that plugin load and does not enter the 4 MiB engine heap. Discard the compressed bytes after a successful decode. One PNG pixel is one logical pixel. No SVG and no network image. A missing id throws `AssetUnknown`. A file over 64 KiB is a load error for that plugin and is not decoded, even when the edges would be within 256 px.
 
-No gradients, transforms, shadows, blur, or paths in the plugin list. `invalidate()` asks for one later `onDraw`. A data callback for a subscribed source schedules one `onDraw` only when that callback runs, and that callback runs only while that plugin's popup is mapped. `invalidate` coalesces to one `onDraw` per turn. An `invalidate` from inside `onDraw` is deferred until the next turn and still coalesces, so a plugin cannot spin the GUI thread.
+No gradients, transforms, shadows, blur, or path objects. `fillCircle`, `strokeCircle`, and `strokeLine` are single calls, same as `strokeRect`. A radius or line width that is not a finite number greater than 0 throws `RangeError`. The circle is centered on `x, y`. The stroke of a circle is centered on that radius. The stroke of a line is centered on the segment. Replay antialiases those three calls. Rectangles stay crisp. `invalidate()` asks for one later `onDraw`. A data callback for a subscribed source schedules one `onDraw` only when that callback runs, and that callback runs only while that plugin's popup is mapped. `invalidate` coalesces to one `onDraw` per turn. An `invalidate` from inside `onDraw` is deferred until the next turn and still coalesces, so a plugin cannot spin the GUI thread.
 
 ### Pointer
 
 ```javascript
 surface.onPointer = (event) => {
-  // type: "down" | "up" | "wheel"
+  // type: "down" | "up" | "move" | "wheel"
   // button: "left" | null
   // x, y: logical pixels in the content rect
   // delta: -1 or 1 for wheel, else 0
 }
 ```
 
-The shell hit-tests. It forwards left press, left release, and wheel on the content rect only. Right and middle are not forwarded. Move and hover are not in version 1. The bar click that opened the card is not forwarded. It has already become `onSurface`. This forwarding is not a plugin grab.
+The shell hit-tests. It forwards left press, left release, wheel, and a left-button drag on the content rect. A drag is type `move` and is forwarded only while the left button is held. If the pointer leaves the rect during that drag, x and y are clamped into the rect so a slider can run to either end. Hover, with no button held, is not forwarded. Right and middle are not forwarded. The bar click that opened the card is not forwarded. It has already become `onSurface`. This forwarding is not a plugin grab.
 
 ### Errors
 
@@ -358,13 +361,16 @@ Default action ids, stored by the shell, not built by the plugin:
 | --- | --- |
 | `system-menu` | `/usr/local/share/up/configs/scripts/system-menu.sh` |
 | `system-monitor` | `dex`, `~/.local/share/applications/system-monitor.desktop` |
-| `disk-usage` | `alacritty`, `-e`, `ncdu`, the passwd home |
+| `disk-usage` | `alacritty`, `--class`, `up-disk`, `-e`, `ncdu`, the passwd home |
 | `wifi` | `dex`, `~/.local/share/applications/wifi-controls.desktop` |
 | `volume-up` | internal: +5 percentage points, clamped 0–100 |
 | `volume-down` | internal: −5 |
 | `volume-toggle-mute` | internal mute toggle |
+| `volume-set-N` | internal: set the level to `N`. `N` is 0–100 with no leading zero. Not an `actions` key. |
 
 `config.ini` does not set a volume step. Five points is the version 1 choice. An `actions` entry in `$XDG_CONFIG_HOME/upquick/config.json` replaces one built-in id from the table above and is still `posix_spawn` with no shell and no plugin arguments. Cap that argv at 8 strings, each at most 256 bytes. The shell does not execute a string from the file. An omitted id keeps its row. Workspace focus and workspace scroll stay in the shell and are not action ids.
+
+A left click on disk runs the built-in `disk-usage` argv only when that storage window is not already open. The shell first focuses i3 instance `up-disk`. If that misses, it focuses an existing `alacritty` whose command is `ncdu`, including one started before the class was set, and does not spawn. A replaced `disk-usage` argv is spawned as stored and is not focused this way.
 
 ## Security constraints
 
@@ -375,7 +381,7 @@ Granted:
 - Draw on the shell surface, clipped to it.
 - `requestSize` inside the host min and max. The shell clamps, animates, and reports the grant.
 - Read the snapshot fields above. No path, query, peer, coordinate, forecast URL, or raw WMO argument.
-- Left press, left release, and wheel on that content rect, forwarded by the shell.
+- Left press, left release, wheel, and left-button drag on that content rect, forwarded by the shell. Hover is not forwarded.
 - Be called on the shell's clock only while that plugin's popup is mapped.
 - `invoke(id)` where the id selects a fixed argv or an internal operation, at most one stored command per hook call and at most 4 commands per plugin per second. Volume's up, down, and mute actions use that same cap.
 
@@ -521,7 +527,7 @@ Right, middle, and hover do nothing. Scroll inside an open card belongs to that 
 | workspaces | Focus that workspace by its i3 name. Shell IPC, not a plugin. | Wrap, as `wrapping-scroll = true`. Order is the config's `index-sort = true`: ascending workspace number (`num`), the same number as `index`, not grouped by output. Shell sends `workspace "<name>"` for the next or previous workspace in that order. |
 | cpu | `system-monitor` | Nothing |
 | memory | Decision #8 table only. | Nothing |
-| disk | `disk-usage` | Nothing |
+| disk | `disk-usage`. An open storage window is focused instead of starting another. | Nothing |
 | network | `wifi` | Nothing |
 | volume | Decision #8 table only. | ±5 points, shell internal, whether or not the plugin is loaded. Does not open the card. |
 | battery | Decision #8 table only. | Nothing |
@@ -531,11 +537,11 @@ Right, middle, and hover do nothing. Scroll inside an open card belongs to that 
 
 The calendar is a readout anchored to the date, not a day picker and not screen-centered. Six week rows, so changing the month does not change the size. Wheel steps the month. A left click on a day does nothing and does not close. Close is the date label again, Escape, an outside press, or a handoff. The calendar card does not call `invoke`.
 
-The volume card shows the percent and mute, using the granted fields only. It does not list sinks, devices, or per-app streams. Those names are not in the #5 field list, and #7 does not publish them. Wheel on the card calls `volume-up` or `volume-down`. A left click on the mute control calls `volume-toggle-mute`. Volume's up, down, and mute actions use the same cap as every other `invoke`: at most one stored command per hook call, and at most 4 commands per plugin per second. A further call in that hook throws `CommandRate` and does not `posix_spawn` and does not run the internal operation. The card may still `requestSize` while open. Version 1's own volume layout does not need to grow. The grow path exists for the contract, not for a stream list.
+The volume card shows the percent, a slider, plus, minus, and mute, using the granted fields only. It does not list sinks, devices, or per-app streams. Those names are not in the #5 field list, and #7 does not publish them. The slider is the wide row between minus and plus. A left press on it, and each move while that press is held, calls `volume-set-N` for the level under the pointer. Releasing there sets that level again. Minus calls `volume-down` and plus calls `volume-up`, on release. A left click on the mute control calls `volume-toggle-mute`. Wheel on the card calls `volume-up` or `volume-down`. Volume's up, down, and mute actions use the same cap as every other `invoke`: at most one stored command per hook call, and at most 4 commands per plugin per second. A `volume-set-N` from `onPointer` is that hook's one command and is outside the 4-per-second window. A further call in that hook throws `CommandRate` and does not run the internal operation. The card asks for 420 by 196. The card may still `requestSize` while open.
 
 The weather card reads the `weather` snapshot and `theme` only. It draws `place`, `condition`, `tempC`, `text`, and the three `days`. It does not see latitude, longitude, the forecast URL, or the raw WMO code. It does not call `invoke` and it does not fetch.
 
-The world-clock card reads the `zones` snapshot and `theme` only. It draws each entry's `label`, `text`, and `dayOffset`. It must not interpret `epochMs`. There is no globe, no city search, no zoneinfo path, and no 12-hour mode. It does not call `invoke`.
+The world-clock card reads the `zones` snapshot and `theme` only. It draws the first three entries, one column each: the label, a round 12-hour dial with hour and minute hands, and the time as 7-segment digits (`HH:MM`, 24-hour). `dayOffset` is `+1` or `-1` under the digits when it is not 0. It must not interpret `epochMs`. There is no globe, no city search, no zoneinfo path, no second hand, and no 12-hour mode. It does not call `invoke`. The card asks for 468 by 276.
 
 The battery card reads the existing `battery` snapshot and `theme` only. It does not read a `BAT0` path. It does not call `invoke` and it does not run power actions.
 
@@ -583,7 +589,7 @@ Source: `/home/joseph/code/up/configs/polybar/config.ini`. Left: `system-menu`, 
 | `i3` | The workspace number (`index`, polybar `%index%`), focused and urgent colors, mode pill when mode is not `default` | Click focuses, scroll wraps, all workspaces | Shell speaks i3 IPC itself. Names stay in the snapshot. |
 | `cpu` | Icon plus aggregate percent | Left opens the system monitor | Interval stays 5 s |
 | `memory` | Icon plus used text | Decision #8 table: a left click closes the open card and does nothing else. Scroll does nothing. | Interval stays 5 s |
-| `filesystem` | Icon plus free percent of `/` | Left runs `ncdu` of the home directory | The snapshot has no path |
+| `filesystem` | Icon plus free percent of `/` | Left focuses the open storage window, or runs `ncdu` of the home directory when none is open | The snapshot has no path |
 | `network` | Icon plus signal, or `down` in urgent | Left opens wifi controls | No interface name |
 | `volume` | Percent, or `Muted` in urgent | Scroll changes the level. Left click is the Decision #8 table. | New card. Step is 5, not a polybar default. |
 | `battery` | Percent. `low` uses the urgent form `! N%` | Decision #8 table. Scroll does nothing. | Label text is unchanged. `low` is ≤ 15 while discharging. `config.ini` does not set `low-at`. No `BAT0` in the snapshot. The card reads this snapshot only and does not call `invoke`. |
@@ -610,7 +616,7 @@ Concept 2 and concept 3. Rejected in the UI section. A plugin-built command stri
 1. **Qt owns both windows. JavaScript does not.** The bar is a managed dock with a one-edge partial strut. The popup is override-redirect `POPUP_MENU` with no strut. The flag is a host requirement so i3 will not tile the card. #13 does not grant that flag to the plugin.
 2. **Motion is height grow.** Open 180 ms ease-out cubic. Close 140 ms ease-in cubic to 1 px, then unmap. Resize at most 120 ms. A handoff while revealing, resizing, or closing aborts that height motion, keeps the one popup mapped, swaps plugin content, and moves `x` over 80 ms. It does not pass through the 1 px height and it does not unmap. A handoff during close cancels that close. Wall-clock cap 250 ms. One target. Close still wins over `requestSize`.
 3. **`quickjs-ng`, one `JSRuntime` per plugin, none for the shell.** Not `QJSEngine`, not a web view, not one shared heap. Memory 4 MiB, stack 256 KiB, hook deadline 100 ms, no `std` / `os`. `invoke` is at most one stored command per hook call and at most 4 commands per plugin per second. That cap is not the 100 ms interrupt. The host may compile the script. The plugin's `eval` and `Function` throw. The host object is sealed. Jobs are not drained.
-4. **Concept 1, five cards, still one popup.** Date opens a fixed month readout. Volume opens level and mute. Weather, world-clock, and battery open cards on the `weather`, `zones`, and `battery` snapshots. Weather, world-clock, battery, and calendar do not call `invoke`. Volume's up, down, and mute actions use the `invoke` cap. Memory has no card. A left click closes an open card and does nothing else. Cpu, disk, and network keep today's commands. Rofi stays. Streams, device names, coordinates, and raw weather codes are not plugin-visible fields.
+4. **Concept 1, five cards, still one popup.** Date opens a fixed month readout. Volume opens a slider, plus, minus, and mute. Weather, world-clock, and battery open cards on the `weather`, `zones`, and `battery` snapshots. Weather, world-clock, battery, and calendar do not call `invoke`. Volume's up, down, and mute actions use the `invoke` cap. Memory has no card. A left click closes an open card and does nothing else. Cpu and network keep today's commands. Disk focuses an open storage window instead of starting a second one. Rofi stays. Streams, device names, coordinates, and raw weather codes are not plugin-visible fields.
 5. **Dismissal is a shell pointer grab with `owner_events`, plus a passive root `XGrabKey` for Escape while the popup is mapped, removed on unmap.** The shell also closes if Qt delivers Escape. The key is not forwarded to JavaScript. No fullscreen window, no keyboard focus, no `XGrabKeyboard`. Outside presses are consumed, including on another monitor. The bar stays clickable so workspace focus and handoff still happen.
 6. **The loader's only roots are `/usr/local/share/upquick/plugins` and `$XDG_CONFIG_HOME/upquick/plugins`.** `upquick.json` is the manifest. Up's state directory, `plugin.manifest`, `bundle.manifest`, and `up-bundles` are never read. Symlinks are rejected. User scripts require `enabled`. Slots are `date`, `volume`, `weather`, `world-clock`, and `battery`. Any other slot is rejected. First-party calendar, volume, weather, world-clock, and battery are default-on, honor `disabled`, and use the same capability list. One runtime per slot. A user plugin on the same slot wins.
 7. **Size is logical content pixels, clamped, not rejected.** Minimum 48 by 48. Maximum `min(480, output_width - 16)` by `min(320, output_height - bar - gap - margin)`. Scale is 1. The plugin is told the grant.

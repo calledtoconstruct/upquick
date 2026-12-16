@@ -30,10 +30,10 @@ struct Card {
 // Rightmost painted module first. build_bar_row appends these left to right.
 const Card kCards[] = {
     {"date", 280, 240},
-    {"world-clock", 260, 144},
+    {"world-clock", 468, 276},
     {"weather", 336, 180},
     {"battery", 220, 120},
-    {"volume", 240, 120},
+    {"volume", 420, 196},
 };
 
 constexpr int kCardCount = 5;

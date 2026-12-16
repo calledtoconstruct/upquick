@@ -38,6 +38,13 @@ void volume_change(VolumeSink *sink, int delta)
     sink->percent = clamp_percent(sink->percent + delta);
 }
 
+void volume_set(VolumeSink *sink, int percent)
+{
+    if (sink == nullptr || !sink->present)
+        return;
+    sink->percent = clamp_percent(percent);
+}
+
 void volume_toggle_mute(VolumeSink *sink)
 {
     if (sink == nullptr || !sink->present)

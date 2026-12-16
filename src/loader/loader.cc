@@ -274,6 +274,8 @@ void parse_actions(const JsonValue &value, ShellConfig *config)
     if (config == nullptr || value.type != JsonValue::Type::Object)
         return;
     for (const auto &entry : value.object) {
+        if (volume_level_id(entry.first, nullptr))
+            continue;
         if (!known_command(entry.first) || entry.second.type != JsonValue::Type::Array)
             continue;
         const std::vector<JsonValue> &items = entry.second.array;

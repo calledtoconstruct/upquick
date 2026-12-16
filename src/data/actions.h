@@ -4,13 +4,22 @@
 #include <string>
 #include <vector>
 
-// Built-in ids. Volume ids are internal unless config replaces them.
+// Built-in ids. Volume step and mute are internal unless config replaces them.
+// volume-set-N stays internal. Config cannot replace it.
 bool known_command(const std::string &id);
 bool internal_volume(const std::string &id);
+
+// volume-set-0 through volume-set-100. No leading zero. percent may be null.
+bool volume_level_id(const std::string &id, int *percent);
 
 // Default argv for one stored id. Empty for unknown and internal volume ids.
 // home is the passwd home, not a shell expansion.
 std::vector<std::string> command_argv(const std::string &id, const std::string &home);
+
+// True when cmdline is an alacritty argv that is the storage window.
+// cmdline is NUL-separated, as in /proc/<pid>/cmdline. A shell that merely
+// contains the letters ncdu does not match. The ncdu process itself does not match.
+bool disk_terminal_cmdline(const std::string &cmdline);
 
 // True when an argv token is a shell or -c. Substring matches do not count.
 bool argv_uses_shell(const std::vector<std::string> &argv);
@@ -31,6 +40,9 @@ public:
 
     // Stores a replacement. Does not spawn. A shell argv is refused.
     bool replace_argv(const std::string &id, const std::vector<std::string> &argv);
+    // True when config replaced this id. The built-in disk-usage focus rule
+    // does not apply to a replacement.
+    bool uses_replacement(const std::string &id) const;
     CommandKind classify(const std::string &id, const std::string &home) const;
     bool run(const std::string &id, const std::string &home);
     void reap();

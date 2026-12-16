@@ -1,7 +1,12 @@
 // Volume card. Reads the shell volume and theme snapshots only.
 
-var CARD_WIDTH = 240;
-var CARD_HEIGHT = 120;
+var CARD_WIDTH = 420;
+var CARD_HEIGHT = 196;
+var PAD = 16;
+var BUTTON = 52;
+var TRACK_H = 36;
+var GAP = 12;
+var PERCENT_BAND = 44;
 
 var COLOR_BACKGROUND = "#1e1e2e";
 var COLOR_FOREGROUND = "#cdd6f4";
@@ -73,34 +78,80 @@ function boxSize(ctx) {
   return { width: width, height: height };
 }
 
-function muteBox(width, height) {
-  var side = 36;
-  var bottom = 8;
-  if (height < 88) {
-    side = 24;
-    bottom = 4;
+var dragging = false;
+var dragLevel = 0;
+
+function layout(width, height) {
+  var pad = PAD;
+  var button = BUTTON;
+  var trackH = TRACK_H;
+  var gap = GAP;
+  var percentBand = PERCENT_BAND;
+  if (width < 280 || height < 150) {
+    pad = 8;
+    button = 36;
+    trackH = 24;
+    gap = 8;
+    percentBand = 28;
   }
-  if (side > width - 8)
-    side = width - 8;
-  var limit = height - bottom - 12;
-  if (side > limit)
-    side = limit;
-  if (side < 12)
-    side = 12;
-  if (side > width)
-    side = width;
-  if (side > height)
-    side = height;
-  if (side < 1)
-    side = 1;
-  side = Math.floor(side);
-  var x = Math.floor((width - side) / 2);
-  var y = Math.floor(height - bottom - side);
-  if (x < 0)
-    x = 0;
-  if (y < 0)
-    y = 0;
-  return { x: x, y: y, width: side, height: side };
+  var muteSide = button;
+  var muteY = height - pad - muteSide;
+  if (muteY < percentBand + button + 8)
+    muteY = percentBand + button + 8;
+  if (muteY + muteSide > height)
+    muteY = height - muteSide;
+  if (muteY < 0)
+    muteY = 0;
+  var muteX = Math.floor((width - muteSide) / 2);
+  if (muteX < 0)
+    muteX = 0;
+  var mute = { x: muteX, y: muteY, width: muteSide, height: muteSide };
+  var rowBottom = mute.y - 12;
+  var rowTop = percentBand;
+  if (rowTop > rowBottom - button)
+    rowTop = rowBottom - button;
+  if (rowTop < 0)
+    rowTop = 0;
+  var rowY = rowTop;
+  if (rowBottom - rowTop > button)
+    rowY = rowTop + Math.floor((rowBottom - rowTop - button) / 2);
+  var minus = { x: pad, y: rowY, width: button, height: button };
+  var plusX = width - pad - button;
+  if (plusX < minus.x + button + gap)
+    plusX = minus.x + button + gap;
+  var plus = { x: plusX, y: rowY, width: button, height: button };
+  var trackX = minus.x + button + gap;
+  var trackW = plus.x - gap - trackX;
+  if (trackW < 1)
+    trackW = 1;
+  if (trackH > button)
+    trackH = button;
+  var trackY = rowY + Math.floor((button - trackH) / 2);
+  var track = { x: trackX, y: trackY, width: trackW, height: trackH };
+  var hit = { x: track.x, y: rowY, width: track.width, height: button };
+  return { minus: minus, plus: plus, track: track, hit: hit, mute: mute };
+}
+
+function levelAt(track, x) {
+  var span = track.width;
+  if (span < 1)
+    return 0;
+  var t = (x - track.x) / span;
+  if (t < 0)
+    t = 0;
+  if (t > 1)
+    t = 1;
+  return Math.round(t * 100);
+}
+
+function levelAction(level) {
+  return "volume-set-" + String(level);
+}
+
+function shownLevel(volume) {
+  if (dragging)
+    return dragLevel;
+  return clampPercent(volume.percent);
 }
 
 function contains(box, x, y) {
@@ -119,37 +170,56 @@ function drawUnavailable(ctx, width, height, color, size) {
   });
 }
 
+function drawControl(ctx, box, glyph, color, textSize) {
+  ctx.strokeRect(box.x, box.y, box.width, box.height, color, 2);
+  ctx.fillText(glyph, box.x + box.width / 2, box.y + box.height / 2, {
+    font: glyph === MUTE_MARK ? "icon" : "ui",
+    size: textSize,
+    color: color,
+    align: "center",
+    baseline: "middle"
+  });
+}
+
 function drawAvailable(ctx, width, height, volume, foreground, accent, urgent) {
   var muted = volume.muted === true;
-  var percentColor = muted ? urgent : foreground;
-  var markColor = muted ? urgent : accent;
-  var mute = muteBox(width, height);
-  var percentSize = 32;
-  if (percentSize > mute.y - 8)
-    percentSize = mute.y - 8;
-  if (percentSize < 8)
-    percentSize = 8;
-  var percentY = Math.floor(mute.y / 2);
-  ctx.fillText(String(clampPercent(volume.percent)) + "%", width / 2, percentY, {
+  var level = shownLevel(volume);
+  var levelColor = muted ? urgent : accent;
+  var places = layout(width, height);
+  var percentSize = height < 150 ? 22 : 32;
+  if (percentSize > places.minus.y - 4)
+    percentSize = places.minus.y - 4;
+  if (percentSize < 12)
+    percentSize = 12;
+  ctx.fillText(String(level) + "%", width / 2, Math.floor(places.minus.y / 2), {
     font: "ui",
     size: percentSize,
-    color: percentColor,
+    color: muted ? urgent : foreground,
     align: "center",
     baseline: "middle"
   });
-  ctx.strokeRect(mute.x, mute.y, mute.width, mute.height, markColor, 1);
-  var markSize = mute.width - 12;
-  if (markSize < 8)
-    markSize = 8;
-  if (markSize > mute.height - 8)
-    markSize = mute.height - 8;
-  ctx.fillText(MUTE_MARK, mute.x + mute.width / 2, mute.y + mute.height / 2, {
-    font: "icon",
-    size: markSize,
-    color: markColor,
-    align: "center",
-    baseline: "middle"
-  });
+  var track = places.track;
+  ctx.strokeRect(track.x, track.y, track.width, track.height, foreground, 2);
+  var fillW = Math.round(track.width * level / 100);
+  if (fillW > 0)
+    ctx.fillRect(track.x, track.y, fillW, track.height, levelColor);
+  var thumbW = 14;
+  if (thumbW > track.width)
+    thumbW = track.width;
+  var travel = track.width - thumbW;
+  if (travel < 0)
+    travel = 0;
+  var thumbX = track.x + Math.round(travel * level / 100);
+  ctx.fillRect(thumbX, track.y, thumbW, track.height, foreground);
+  var glyph = places.minus.width >= 44 ? 28 : 20;
+  drawControl(ctx, places.minus, "-", accent, glyph);
+  drawControl(ctx, places.plus, "+", accent, glyph);
+  var markSize = places.mute.width - 16;
+  if (markSize < 12)
+    markSize = 12;
+  if (markSize > places.mute.height - 12)
+    markSize = places.mute.height - 12;
+  drawControl(ctx, places.mute, MUTE_MARK, muted ? urgent : accent, markSize);
 }
 
 function drawVolume(volume, theme, ctx) {
@@ -179,13 +249,41 @@ function pointerAction(event, volume, width, height) {
       return "volume-down";
     return "";
   }
+  var places = layout(width, height);
+  if (!volume || volume.available !== true) {
+    if (event.type === "down" || event.type === "up")
+      dragging = false;
+    return "";
+  }
+  if (event.type === "down" && event.button === "left") {
+    if (contains(places.hit, event.x, event.y)) {
+      dragging = true;
+      dragLevel = levelAt(places.track, event.x);
+      return levelAction(dragLevel);
+    }
+    dragging = false;
+    return "";
+  }
+  if (event.type === "move") {
+    if (!dragging)
+      return "";
+    dragLevel = levelAt(places.track, event.x);
+    return levelAction(dragLevel);
+  }
   if (event.type !== "up" || event.button !== "left")
     return "";
-  if (!volume || volume.available !== true)
-    return "";
-  if (!contains(muteBox(width, height), event.x, event.y))
-    return "";
-  return "volume-toggle-mute";
+  if (dragging) {
+    dragging = false;
+    dragLevel = levelAt(places.track, event.x);
+    return levelAction(dragLevel);
+  }
+  if (contains(places.minus, event.x, event.y))
+    return "volume-down";
+  if (contains(places.plus, event.x, event.y))
+    return "volume-up";
+  if (contains(places.mute, event.x, event.y))
+    return "volume-toggle-mute";
+  return "";
 }
 
 function load(shell) {
@@ -193,6 +291,10 @@ function load(shell) {
   shell.data.subscribe("theme", function () {});
   shell.onSurface = function (surface) {
     var drawn = { width: CARD_WIDTH, height: CARD_HEIGHT };
+    dragging = false;
+    surface.onHide = function () {
+      dragging = false;
+    };
     surface.onDraw = function (ctx) {
       var volume = shell.data.get("volume");
       var theme = shell.data.get("theme");
@@ -202,8 +304,15 @@ function load(shell) {
     surface.onPointer = function (event) {
       var volume = shell.data.get("volume");
       var action = pointerAction(event, volume, drawn.width, drawn.height);
-      if (action)
-        shell.invoke(action);
+      if (action) {
+        try {
+          shell.invoke(action);
+        } catch (error) {
+          void error;
+        }
+      }
+      if (action || dragging)
+        surface.invalidate();
     };
     surface.requestSize({ width: CARD_WIDTH, height: CARD_HEIGHT });
   };

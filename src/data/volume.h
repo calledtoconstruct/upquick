@@ -23,6 +23,7 @@ unsigned percent_to_pa(int percent);
 int pa_to_percent(unsigned pa);
 
 void volume_change(VolumeSink *sink, int delta);
+void volume_set(VolumeSink *sink, int percent);
 void volume_toggle_mute(VolumeSink *sink);
 VolumeSnapshot volume_snapshot(const VolumeSink &sink, std::uint64_t seq);
 VolumeSnapshot volume_pending(std::uint64_t seq);
