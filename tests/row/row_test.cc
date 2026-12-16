@@ -527,7 +527,7 @@ void check_row()
     expect(parsed == std::vector<std::string>{"date", "volume"}, "order file keeps known plugins", __LINE__);
     const BarRow custom = build_bar_row(facts, {"date", "volume"});
     expect_ids(ids_of(custom.right),
-               {"cpu", "memory", "filesystem", "network", "date", "volume", "battery", "weather",
+               {"date", "volume", "cpu", "memory", "filesystem", "network", "battery", "weather",
                 "world-clock"},
                "named plugins move and the rest stay", __LINE__);
     const std::string dir = "/tmp/upquick-bar-order-" + std::to_string(::getpid());

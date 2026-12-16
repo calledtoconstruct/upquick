@@ -87,8 +87,9 @@ public:
 };
 
 std::string weather_label(bool available, const std::string &text);
-// Left to right. An empty request uses this order. Named items move, and any
-// plugin left out stays, in this order, after the ones that were named.
+// Left to right across the right side of the bar. An empty request uses this
+// order. Named items move, and any item left out stays, in this order, after
+// the ones that were named.
 std::vector<std::string> builtin_plugin_order();
 std::vector<std::string> parse_plugin_order(const std::string &text);
 std::vector<std::string> resolve_plugin_order(const std::vector<std::string> &requested);

@@ -26,6 +26,11 @@ bool card_slot(const std::string &id)
     return id == "date" || id == "volume" || id == "weather" || id == "world-clock" || id == "battery";
 }
 
+bool bar_item(const std::string &id)
+{
+    return card_slot(id) || id == "cpu" || id == "memory" || id == "filesystem" || id == "network";
+}
+
 std::string trim_copy(const std::string &text)
 {
     std::size_t start = 0;
@@ -48,6 +53,17 @@ bool listed_id(const std::vector<std::string> &ids, const std::string &id)
 
 ModuleView plugin_module(const std::string &id, const BarFacts &facts, const BarRow &row)
 {
+    if (id == "cpu")
+        return plain("cpu", kIconCpu, cpu_label(facts.cpu), row.accent, row.foreground);
+    if (id == "memory")
+        return plain("memory", kIconMemory, memory_label(facts.memory), row.accent, row.foreground);
+    if (id == "filesystem")
+        return plain("filesystem", kIconDisk, disk_label(facts.disk), row.accent, row.foreground);
+    if (id == "network") {
+        const bool urgent = network_label_urgent(facts.network);
+        return plain("network", kIconNetwork, network_label(facts.network), urgent ? row.urgent : row.accent,
+                     urgent ? row.urgent : row.foreground);
+    }
     if (id == "volume") {
         const bool urgent = volume_label_urgent(facts.volume);
         return plain("volume", kIconVolume, volume_label(facts.volume), urgent ? row.urgent : row.accent,
@@ -84,7 +100,7 @@ std::string read_order_file(const std::string &path)
 
 std::vector<std::string> builtin_plugin_order()
 {
-    return {"volume", "battery", "weather", "world-clock", "date"};
+    return {"cpu", "memory", "filesystem", "network", "volume", "battery", "weather", "world-clock", "date"};
 }
 
 std::vector<std::string> parse_plugin_order(const std::string &text)
@@ -104,7 +120,7 @@ std::vector<std::string> parse_plugin_order(const std::string &text)
         const std::size_t space = item.find_first_of(" \t");
         if (space != std::string::npos)
             item.resize(space);
-        if (!card_slot(item) || listed_id(order, item))
+        if (!bar_item(item) || listed_id(order, item))
             continue;
         order.push_back(item);
     }
@@ -115,7 +131,7 @@ std::vector<std::string> resolve_plugin_order(const std::vector<std::string> &re
 {
     std::vector<std::string> order;
     for (const std::string &id : requested) {
-        if (!card_slot(id) || listed_id(order, id))
+        if (!bar_item(id) || listed_id(order, id))
             continue;
         order.push_back(id);
     }
@@ -240,19 +256,6 @@ BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plug
             row.left.push_back(mode);
         }
     }
-
-    const std::string cpu_text = cpu_label(facts.cpu);
-    row.right.push_back(plain("cpu", kIconCpu, cpu_text, row.accent, row.foreground));
-
-    row.right.push_back(
-        plain("memory", kIconMemory, memory_label(facts.memory), row.accent, row.foreground));
-
-    row.right.push_back(plain("filesystem", kIconDisk, disk_label(facts.disk), row.accent, row.foreground));
-
-    const bool network_urgent = network_label_urgent(facts.network);
-    row.right.push_back(plain("network", kIconNetwork, network_label(facts.network),
-                              network_urgent ? row.urgent : row.accent,
-                              network_urgent ? row.urgent : row.foreground));
 
     for (const std::string &id : resolve_plugin_order(plugin_order))
         row.right.push_back(plugin_module(id, facts, row));
