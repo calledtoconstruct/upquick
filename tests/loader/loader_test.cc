@@ -413,6 +413,79 @@ void check_config_and_slots()
     expect(find_id(load_plugins(env), "volume") == nullptr, "plugin.manifest is not an entry", __LINE__);
 }
 
+void check_theme()
+{
+    Temp temp;
+    expect(!temp.path.empty(), "theme temp", __LINE__);
+    if (temp.path.empty())
+        return;
+    const LoaderEnv env = env_at(temp.path);
+    expect(prepare_env(env), "prepare theme", __LINE__);
+    const std::string path = env.home + "/.config/upquick/theme.json";
+
+    const ThemeFile missing = read_theme_file(env, path);
+    expect(missing.read == ThemeRead::Missing, "missing theme file", __LINE__);
+    expect(missing.snapshot.background == "#1e1e2e", "missing theme keeps the default", __LINE__);
+    expect(missing.snapshot.font_size == 13, "missing theme font size", __LINE__);
+
+    const char *applied =
+        "{\"background\":\"#1C1812\",\"foreground\":\"nope\",\"accent\":\"#D97706\","
+        "\"urgent\":\"#C2410C\",\"fontFamily\":\"JetBrains Mono\","
+        "\"iconFontFamily\":\"Symbols Nerd Font\",\"fontSize\":13,"
+        "\"weather\":{\"latitude\":1}}";
+    expect(write_bytes(path, applied), "theme file", __LINE__);
+    const ThemeFile theme = read_theme_file(env, path);
+    expect(theme.read == ThemeRead::Applied, "theme file applies", __LINE__);
+    expect(theme.snapshot.background == "#1C1812", "theme background", __LINE__);
+    expect(theme.snapshot.foreground == "#cdd6f4", "bad foreground keeps the default", __LINE__);
+    expect(theme.snapshot.accent == "#D97706", "theme accent", __LINE__);
+    expect(theme.snapshot.urgent == "#C2410C", "theme urgent", __LINE__);
+    expect(theme.snapshot.font_family == "JetBrains Mono", "theme font", __LINE__);
+    expect(theme.snapshot.icon_font_family == "Symbols Nerd Font", "theme icon font", __LINE__);
+    expect(theme.snapshot.font_size == 13, "theme font size 13", __LINE__);
+    expect(theme.snapshot.seq == 1, "theme seq", __LINE__);
+
+    expect(write_bytes(path, "{\"fontFamily\":\"/tmp/evil\",\"fontSize\":20,\"background\":\"#abc\"}"),
+           "bad theme fields", __LINE__);
+    const ThemeFile bad = read_theme_file(env, path);
+    expect(bad.read == ThemeRead::Applied, "bad fields still apply the object", __LINE__);
+    expect(bad.snapshot.font_family == "DejaVu Sans Mono", "path font is rejected", __LINE__);
+    expect(bad.snapshot.font_size == 13, "font size other than 13 stays 13", __LINE__);
+    expect(bad.snapshot.background == "#1e1e2e", "short color stays default", __LINE__);
+
+    expect(write_bytes(path, "{"), "invalid theme", __LINE__);
+    const ThemeFile invalid = read_theme_file(env, path);
+    expect(invalid.read == ThemeRead::Invalid, "invalid theme json", __LINE__);
+    expect(invalid.snapshot.background == "#1e1e2e", "invalid theme keeps defaults", __LINE__);
+
+    std::string exact = std::string("{\"background\":\"#112233\"}");
+    expect(exact.size() <= kThemeCap, "theme pad room", __LINE__);
+    exact.append(kThemeCap - exact.size(), ' ');
+    expect(write_bytes(path, exact), "exact theme cap", __LINE__);
+    const ThemeFile capped = read_theme_file(env, path);
+    expect(capped.read == ThemeRead::Applied, "exact theme cap applies", __LINE__);
+    expect(capped.snapshot.background == "#112233", "exact theme color", __LINE__);
+
+    std::string over(kThemeCap + 1, ' ');
+    over.replace(0, 24, "{\"background\":\"#abcdef\"}");
+    expect(write_bytes(path, over), "oversize theme", __LINE__);
+    const ReadFile raw = read_nofollow_file(path, kThemeCap);
+    expect(!raw.ok && raw.oversize && raw.bytes.empty(), "oversize theme is not read", __LINE__);
+    const ThemeFile rejected = read_theme_file(env, path);
+    expect(rejected.read == ThemeRead::Rejected, "oversize theme is rejected", __LINE__);
+    expect(rejected.snapshot.background == "#1e1e2e", "oversize theme does not apply a prefix", __LINE__);
+
+    expect(::unlink(path.c_str()) == 0, "remove theme file", __LINE__);
+    expect(::symlink("/etc/passwd", path.c_str()) == 0, "theme symlink", __LINE__);
+    const ThemeFile link = read_theme_file(env, path);
+    expect(link.read == ThemeRead::Rejected, "theme symlink is rejected", __LINE__);
+    expect(link.snapshot.background == "#1e1e2e", "theme symlink keeps defaults", __LINE__);
+
+    const ThemeFile forbidden = read_theme_file(env, env.up_state_dir + "/plugins/theme.json");
+    expect(forbidden.read == ThemeRead::Rejected, "theme path in up state is rejected", __LINE__);
+    expect(forbidden.snapshot.background == "#1e1e2e", "forbidden theme keeps defaults", __LINE__);
+}
+
 } // namespace
 
 int main()
@@ -421,6 +494,7 @@ int main()
     check_symlink_and_nofollow();
     check_oversize();
     check_config_and_slots();
+    check_theme();
     if (g_failures != 0) {
         std::fprintf(stderr, "upquick: loader_test %d failed\n", g_failures);
         return 1;

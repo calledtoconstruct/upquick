@@ -8,4 +8,5 @@ QMAKE_CXXFLAGS += -Wall -Wextra
 SOURCES = loader_test.cc \
     ../../src/loader/loader.cc \
     ../../src/data/json.cc \
+    ../../src/data/theme.cc \
     ../../src/data/actions.cc

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
@@ -24,5 +25,23 @@ struct ThemeSnapshot {
     int font_size = kThemeFontPx;
 };
 
+// theme.json is display data. The cap is the whole file, not a prefix.
+inline constexpr std::size_t kThemeCap = 4096;
+
+enum class ThemeRead {
+    Missing,
+    Applied,
+    Invalid,
+    Rejected,
+};
+
+struct ThemeFile {
+    ThemeSnapshot snapshot;
+    ThemeRead read = ThemeRead::Missing;
+};
+
 ThemeSnapshot default_theme(std::uint64_t seq);
 std::string theme_json(const ThemeSnapshot &snapshot);
+
+// Starts from the built-in defaults. A non-object sets *invalid and returns those defaults.
+ThemeSnapshot theme_from_text(const std::string &text, bool *invalid);

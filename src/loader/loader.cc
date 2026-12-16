@@ -525,6 +525,32 @@ bool candidate_allowed(const PluginProgram &program, const ShellConfig &config)
 
 } // namespace
 
+ThemeFile read_theme_file(const LoaderEnv &env, const std::string &path)
+{
+    ThemeFile result;
+    result.snapshot = default_theme(1);
+    if (path.empty()) {
+        result.read = ThemeRead::Missing;
+        return result;
+    }
+    if (loader_path_forbidden(env, path)) {
+        result.read = ThemeRead::Rejected;
+        return result;
+    }
+    const ReadFile file = read_nofollow_file(path, kThemeCap);
+    if (!file.ok) {
+        result.read = (file.oversize || file.symlink || file.not_regular) ? ThemeRead::Rejected
+                                                                          : ThemeRead::Missing;
+        return result;
+    }
+    bool invalid = false;
+    result.snapshot = theme_from_text(file.bytes, &invalid);
+    result.snapshot.seq = 1;
+    result.snapshot.available = true;
+    result.read = invalid ? ThemeRead::Invalid : ThemeRead::Applied;
+    return result;
+}
+
 std::vector<std::string> loader_forbidden_roots(const LoaderEnv &env)
 {
     std::vector<std::string> roots;

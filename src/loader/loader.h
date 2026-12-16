@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/theme.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -92,3 +94,7 @@ ReadFile read_nofollow_file(const std::string &absolute, std::size_t cap);
 bool png_ihdr_ok(const std::string &bytes);
 
 LoadResult load_plugins(const LoaderEnv &env);
+
+// Missing keeps the built-in theme. Oversize, a symlink, or a forbidden path
+// is Rejected and does not apply a prefix. Invalid JSON does not apply a prefix.
+ThemeFile read_theme_file(const LoaderEnv &env, const std::string &path);

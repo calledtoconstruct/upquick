@@ -783,6 +783,12 @@ void DockController::load_realms()
     if (!config_root.empty()) {
         env.user_root = config_root + "/upquick/plugins";
         env.config_path = config_root + "/upquick/config.json";
+        const ThemeFile theme_file = read_theme_file(env, config_root + "/upquick/theme.json");
+        theme_ = theme_file.snapshot;
+        if (theme_file.read == ThemeRead::Invalid)
+            std::fprintf(stderr, "upquick: theme.json invalid\n");
+        else if (theme_file.read == ThemeRead::Rejected)
+            std::fprintf(stderr, "upquick: theme.json rejected\n");
     }
     const char *state = std::getenv("XDG_STATE_HOME");
     if (state != nullptr)
