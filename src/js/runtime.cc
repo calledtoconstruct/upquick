@@ -942,7 +942,7 @@ extern "C" JSValue js_ctx_stroke_rect(JSContext *ctx, JSValueConst, int argc, JS
 bool read_color_arg(JSContext *ctx, int argc, JSValueConst *argv, int index, const char *what, std::string *color)
 {
     if (color == nullptr || argc <= index || !JS_IsString(argv[index])) {
-        JS_ThrowTypeError(ctx, what);
+        JS_ThrowTypeError(ctx, "%s", what);
         return false;
     }
     const char *text = JS_ToCString(ctx, argv[index]);
