@@ -1048,7 +1048,8 @@ extern "C" JSValue js_ctx_clip(JSContext *ctx, JSValueConst, int argc, JSValueCo
     op.y = box[1];
     op.w = box[2];
     op.h = box[3];
-    if (!push_draw(ctx, state, op, true, false))
+    // clip tightens the current region. save and restore own the stack.
+    if (!push_draw(ctx, state, op, false, false))
         return JS_EXCEPTION;
     return JS_UNDEFINED;
 }
@@ -1484,8 +1485,7 @@ QImage JsRealm::State::rasterize(int width, int height) const
             if (clips.empty())
                 break;
             const QRectF saved = clips.back();
-            const QRectF next = saved.intersected(QRectF(op.x, op.y, op.w, op.h).normalized()).intersected(bounds);
-            clips.push_back(next);
+            clips.back() = saved.intersected(QRectF(op.x, op.y, op.w, op.h).normalized()).intersected(bounds);
             break;
         }
         case DrawOpKind::MeasureText:
