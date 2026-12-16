@@ -201,6 +201,32 @@ void check_volume()
     volume_change(&sink, -5);
     expect_int(sink.percent, 0, "volume stays at 0", __LINE__);
 
+    sink.percent = 10;
+    sink.muted = true;
+    volume_set(&sink, 73);
+    expect_int(sink.percent, 73, "set writes the level", __LINE__);
+    expect(sink.muted, "set keeps mute", __LINE__);
+    volume_set(&sink, 250);
+    expect_int(sink.percent, 100, "set clamps high", __LINE__);
+    volume_set(&sink, -4);
+    expect_int(sink.percent, 0, "set clamps low", __LINE__);
+    VolumeSink unset;
+    volume_set(&unset, 20);
+    expect(!unset.present && unset.percent == 0, "set does not invent a sink", __LINE__);
+
+    int level = -1;
+    expect(volume_level_id("volume-set-0", &level) && level == 0, "level 0", __LINE__);
+    expect(volume_level_id("volume-set-40", &level) && level == 40, "level 40", __LINE__);
+    expect(volume_level_id("volume-set-100", &level) && level == 100, "level 100", __LINE__);
+    expect(!volume_level_id("volume-set-101", nullptr), "101 is not a level", __LINE__);
+    expect(!volume_level_id("volume-set-00", nullptr), "leading zero is not a level", __LINE__);
+    expect(!volume_level_id("volume-set-", nullptr), "empty level is not a level", __LINE__);
+    expect(!volume_level_id("volume-set-7a", nullptr), "junk is not a level", __LINE__);
+    expect(!volume_level_id("volume-up", nullptr), "step is not a level id", __LINE__);
+    expect(known_command("volume-set-40"), "level id is a command", __LINE__);
+    expect(!known_command("volume-set-101"), "101 is not a command", __LINE__);
+
+    sink.muted = false;
     volume_toggle_mute(&sink);
     expect(sink.muted, "mute toggles on", __LINE__);
     expect_int(sink.percent, 0, "mute keeps the level", __LINE__);
@@ -243,12 +269,24 @@ void check_commands()
                == std::vector<std::string>{"dex",
                                             "/home/user/.local/share/applications/system-monitor.desktop"},
            "system-monitor argv", __LINE__);
-    expect(disk == std::vector<std::string>{"alacritty", "-e", "ncdu", "/home/user"}, "disk-usage argv",
+    expect(disk
+               == std::vector<std::string>{"alacritty", "--class", "up-disk", "-e", "ncdu", "/home/user"},
+           "disk-usage argv", __LINE__);
+    expect(!ActionRunner{}.uses_replacement("disk-usage"), "built-in disk-usage is not a replacement",
            __LINE__);
+    ActionRunner replaced;
+    expect(replaced.replace_argv("disk-usage", {"/usr/bin/true"}), "disk-usage accepts a replacement",
+           __LINE__);
+    expect(replaced.uses_replacement("disk-usage"), "replaced disk-usage is marked", __LINE__);
     expect(wifi
                == std::vector<std::string>{"dex", "/home/user/.local/share/applications/wifi-controls.desktop"},
            "wifi argv", __LINE__);
     expect(command_argv("volume-up", home).empty(), "volume-up is not a spawn", __LINE__);
+    expect(command_argv("volume-set-40", home).empty(), "level id is not a spawn", __LINE__);
+    expect(!ActionRunner{}.replace_argv("volume-set-40", {"/usr/bin/true"}),
+           "config cannot replace a level id", __LINE__);
+    expect(ActionRunner{}.classify("volume-set-40", home) == CommandKind::Internal,
+           "level id stays internal", __LINE__);
     expect(argv_uses_shell({"/bin/sh", "-c", "true"}), "shell argv is recognized", __LINE__);
     expect(argv_uses_shell({"/usr/bin/dash", "script.sh"}), "usr bin dash is a shell argv", __LINE__);
     expect(argv_uses_shell({"/usr/bin/dash", "-lc", "true"}), "dash -lc is a shell argv", __LINE__);
@@ -568,6 +606,50 @@ void check_row()
     expect(framer.next(&type, &body), "frame completes", __LINE__);
     expect_int(static_cast<int>(type), 1, "frame type", __LINE__);
     expect(body == payload, "frame payload", __LINE__);
+
+    auto cmdline = [](const std::vector<std::string> &args) {
+        std::string out;
+        for (const std::string &arg : args) {
+            out += arg;
+            out.push_back('\0');
+        }
+        return out;
+    };
+    expect(disk_terminal_cmdline(cmdline({"alacritty", "-e", "ncdu", "/home/user"})),
+           "old storage argv is the storage window", __LINE__);
+    expect(disk_terminal_cmdline(cmdline({"/usr/bin/alacritty", "--class", "up-disk", "-e", "ncdu", "/home/user"})),
+           "classed storage argv is the storage window", __LINE__);
+    expect(disk_terminal_cmdline(cmdline({"alacritty", "-e", "/usr/bin/ncdu", "/home/user"})),
+           "full ncdu path is the storage window", __LINE__);
+    expect(!disk_terminal_cmdline(cmdline({"alacritty"})), "a plain terminal is not storage", __LINE__);
+    expect(!disk_terminal_cmdline(cmdline({"alacritty", "-e", "bash"})), "a shell terminal is not storage",
+           __LINE__);
+    expect(!disk_terminal_cmdline(cmdline({"ncdu", "/home/user"})), "ncdu itself is not the window", __LINE__);
+    expect(!disk_terminal_cmdline(cmdline({"bash", "-c", "ncdu"})), "a shell command is not the window",
+           __LINE__);
+
+    expect_str(i3_instance_focus_command("up-disk"), "[instance=\"up-disk\"] focus", "storage focus command",
+               __LINE__);
+    expect(i3_instance_focus_command("up disk").empty(), "instance with a space is refused", __LINE__);
+    expect(i3_instance_focus_command("").empty(), "empty instance is refused", __LINE__);
+    expect_str(i3_container_focus_command("94489280513"), "[con_id=\"94489280513\"] focus",
+               "container focus command", __LINE__);
+    expect(i3_container_focus_command("01").empty(), "container id with a leading zero is refused", __LINE__);
+    expect(i3_container_focus_command("12;exec").empty(), "container id with a command is refused", __LINE__);
+    expect(i3_command_succeeded("[{\"success\":true}]"), "one success focuses", __LINE__);
+    expect(!i3_command_succeeded("[{\"success\":false,\"error\":\"No matching container found\"}]"),
+           "a miss does not focus", __LINE__);
+    expect(!i3_command_succeeded("[]"), "an empty command reply does not focus", __LINE__);
+    expect(!i3_command_succeeded("[{\"success\":true},{\"success\":false}]"),
+           "a partial command reply does not focus", __LINE__);
+    const char *tree =
+        "{\"id\":1,\"window\":null,\"nodes\":[],\"floating_nodes\":[{\"id\":94489280513,\"window\":41943046,"
+        "\"nodes\":[],\"floating_nodes\":[]}]}";
+    expect_str(i3_container_for_window(tree, 41943046), "94489280513", "floating storage window", __LINE__);
+    expect(i3_container_for_window(tree, 1).empty(), "a null window is not a client", __LINE__);
+    expect(i3_container_for_window(tree, 0).empty(), "window zero is not a client", __LINE__);
+    expect(!i3_focus_instance("", "up-disk"), "an empty socket does not focus", __LINE__);
+    expect(!i3_focus_x_window("", 41943046), "an empty socket does not focus a window", __LINE__);
 }
 
 } // namespace

@@ -477,7 +477,8 @@ void UpQuickSurface::install_grabs()
     xcb_grab_pointer_reply_t *pointer = xcb_grab_pointer_reply(
         xcb,
         xcb_grab_pointer(xcb, 1, window,
-                         XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_BUTTON_RELEASE,
+                         XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_BUTTON_RELEASE
+                             | XCB_EVENT_MASK_BUTTON_1_MOTION,
                          XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC, XCB_NONE, XCB_NONE,
                          XCB_CURRENT_TIME),
         nullptr);

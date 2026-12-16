@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
+#include <cmath>
 #include <cstring>
 #include <string>
 #include <utility>
@@ -19,6 +21,7 @@ namespace {
 
 constexpr std::uint32_t kCommand = 0;
 constexpr std::uint32_t kGetWorkspaces = 1;
+constexpr std::uint32_t kGetTree = 4;
 constexpr std::uint32_t kSubscribe = 2;
 constexpr std::uint32_t kGetBindingState = 12;
 constexpr std::uint32_t kEventBit = 0x80000000u;
@@ -466,4 +469,231 @@ bool I3Client::fullscreen() const
 std::uint64_t I3Client::generation() const
 {
     return generation_;
+}
+
+namespace {
+
+bool instance_token(const std::string &instance)
+{
+    if (instance.empty() || instance.size() > 64)
+        return false;
+    for (unsigned char c : instance) {
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'
+            || c == '-';
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
+bool decimal_token(const std::string &id)
+{
+    if (id.empty() || id.size() > 20 || id[0] == '0')
+        return false;
+    for (unsigned char c : id) {
+        if (c < '0' || c > '9')
+            return false;
+    }
+    return true;
+}
+
+std::string whole_number(double number)
+{
+    if (!std::isfinite(number) || number <= 0 || number >= 9007199254740992.0)
+        return {};
+    const auto value = static_cast<unsigned long long>(number);
+    if (static_cast<double>(value) != number)
+        return {};
+    return std::to_string(value);
+}
+
+bool same_window(double number, long long window_id)
+{
+    if (window_id <= 0)
+        return false;
+    const std::string text = whole_number(number);
+    return !text.empty() && text == std::to_string(static_cast<unsigned long long>(window_id));
+}
+
+bool container_for_window(const JsonValue &node, long long window_id, std::string *container)
+{
+    if (container == nullptr || node.type != JsonValue::Type::Object)
+        return false;
+    const JsonValue *window = node.find("window");
+    if (window != nullptr && window->type == JsonValue::Type::Number && same_window(window->number, window_id)) {
+        const JsonValue *id = node.find("id");
+        if (id != nullptr && id->type == JsonValue::Type::Number) {
+            const std::string text = whole_number(id->number);
+            if (decimal_token(text)) {
+                *container = text;
+                return true;
+            }
+        }
+    }
+    const char *lists[] = {"nodes", "floating_nodes"};
+    for (const char *key : lists) {
+        const JsonValue *list = node.find(key);
+        if (list == nullptr || list->type != JsonValue::Type::Array)
+            continue;
+        for (const JsonValue &child : list->array) {
+            if (container_for_window(child, window_id, container))
+                return true;
+        }
+    }
+    return false;
+}
+
+int remaining_ms(std::chrono::steady_clock::time_point deadline)
+{
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+    if (left.count() <= 0)
+        return 0;
+    if (left.count() > 1000)
+        return 1000;
+    return static_cast<int>(left.count());
+}
+
+bool send_all_fd(int fd, const std::string &bytes, std::chrono::steady_clock::time_point deadline)
+{
+    std::size_t sent = 0;
+    while (sent < bytes.size()) {
+        const int wait_ms = remaining_ms(deadline);
+        if (wait_ms <= 0)
+            return false;
+        pollfd wait{};
+        wait.fd = fd;
+        wait.events = POLLOUT;
+        const int ready = ::poll(&wait, 1, wait_ms);
+        if (ready <= 0 || (wait.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0)
+            return false;
+        const ssize_t n = ::send(fd, bytes.data() + sent, bytes.size() - sent, MSG_NOSIGNAL);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            return false;
+        }
+        if (n == 0)
+            return false;
+        sent += static_cast<std::size_t>(n);
+    }
+    return true;
+}
+
+bool i3_ipc_call(const std::string &path, std::uint32_t type, const std::string &payload, std::string *reply)
+{
+    if (path.empty() || path.size() >= sizeof(sockaddr_un::sun_path))
+        return false;
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return false;
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::memcpy(addr.sun_path, path.c_str(), path.size());
+    if (::connect(fd, reinterpret_cast<sockaddr *>(&addr), sizeof addr) != 0) {
+        ::close(fd);
+        return false;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+    if (!send_all_fd(fd, i3_encode(type, payload), deadline)) {
+        ::close(fd);
+        return false;
+    }
+    I3Framer framer;
+    while (remaining_ms(deadline) > 0) {
+        pollfd wait{};
+        wait.fd = fd;
+        wait.events = POLLIN;
+        const int ready = ::poll(&wait, 1, remaining_ms(deadline));
+        if (ready <= 0 || (wait.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0)
+            break;
+        char buf[8192];
+        const ssize_t n = ::read(fd, buf, sizeof buf);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        if (n == 0)
+            break;
+        framer.append(buf, static_cast<std::size_t>(n));
+        std::uint32_t kind = 0;
+        std::string body;
+        if (framer.next(&kind, &body)) {
+            if (reply != nullptr)
+                *reply = std::move(body);
+            ::close(fd);
+            return !framer.failed();
+        }
+        if (framer.failed())
+            break;
+    }
+    ::close(fd);
+    return false;
+}
+
+bool focus_command(const std::string &path, const std::string &command)
+{
+    if (command.empty())
+        return false;
+    std::string reply;
+    return i3_ipc_call(path, kCommand, command, &reply) && i3_command_succeeded(reply);
+}
+
+} // namespace
+
+bool i3_command_succeeded(const std::string &payload)
+{
+    JsonValue root;
+    if (!json_parse(payload, &root) || root.type != JsonValue::Type::Array || root.array.empty())
+        return false;
+    for (const JsonValue &item : root.array) {
+        if (item.type != JsonValue::Type::Object)
+            return false;
+        const JsonValue *success = item.find("success");
+        if (success == nullptr || success->type != JsonValue::Type::Bool || !success->boolean)
+            return false;
+    }
+    return true;
+}
+
+std::string i3_instance_focus_command(const std::string &instance)
+{
+    if (!instance_token(instance))
+        return {};
+    return "[instance=" + quote_i3(instance) + "] focus";
+}
+
+std::string i3_container_focus_command(const std::string &container_id)
+{
+    if (!decimal_token(container_id))
+        return {};
+    return "[con_id=\"" + container_id + "\"] focus";
+}
+
+std::string i3_container_for_window(const std::string &tree, long long window_id)
+{
+    if (window_id <= 0)
+        return {};
+    JsonValue root;
+    if (!json_parse(tree, &root))
+        return {};
+    std::string container;
+    if (!container_for_window(root, window_id, &container))
+        return {};
+    return container;
+}
+
+bool i3_focus_instance(const std::string &socket_path, const std::string &instance)
+{
+    return focus_command(socket_path, i3_instance_focus_command(instance));
+}
+
+bool i3_focus_x_window(const std::string &socket_path, long long window_id)
+{
+    if (window_id <= 0)
+        return false;
+    std::string tree;
+    if (!i3_ipc_call(socket_path, kGetTree, "", &tree))
+        return false;
+    return focus_command(socket_path, i3_container_focus_command(i3_container_for_window(tree, window_id)));
 }

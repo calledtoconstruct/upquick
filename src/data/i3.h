@@ -44,6 +44,25 @@ std::vector<I3Workspace> workspaces_by_index(std::vector<I3Workspace> workspaces
 std::string workspace_scroll_name(const std::vector<I3Workspace> &workspaces, int direction);
 std::string workspace_command(const std::string &name);
 
+// True when the command reply is a non-empty array and every success field is true.
+bool i3_command_succeeded(const std::string &payload);
+
+// [instance="name"] focus. Empty unless name is [A-Za-z0-9_-]+.
+std::string i3_instance_focus_command(const std::string &instance);
+
+// [con_id="id"] focus. Empty unless id is decimal digits.
+std::string i3_container_focus_command(const std::string &container_id);
+
+// Container id of the node whose window field equals window_id.
+// Walks nodes and floating_nodes. A null window does not match. Empty if none.
+std::string i3_container_for_window(const std::string &tree, long long window_id);
+
+// Focus the storage window. instance up-disk first. When that misses and window_id
+// is a client window, focus the container that owns it. Its own socket. False if
+// nothing was focused.
+bool i3_focus_instance(const std::string &socket_path, const std::string &instance);
+bool i3_focus_x_window(const std::string &socket_path, long long window_id);
+
 std::string i3_encode(std::uint32_t type, const std::string &payload);
 
 class I3Framer {

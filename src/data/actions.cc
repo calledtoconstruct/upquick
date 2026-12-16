@@ -55,6 +55,29 @@ bool spawn_no_shell(const std::vector<std::string> &argv, int *child_pid)
 
 } // namespace
 
+bool volume_level_id(const std::string &id, int *percent)
+{
+    const std::string prefix = "volume-set-";
+    if (id.size() <= prefix.size() || id.compare(0, prefix.size(), prefix) != 0)
+        return false;
+    const std::string rest = id.substr(prefix.size());
+    if (rest.empty() || rest.size() > 3)
+        return false;
+    if (rest.size() > 1 && rest[0] == '0')
+        return false;
+    int value = 0;
+    for (unsigned char c : rest) {
+        if (c < '0' || c > '9')
+            return false;
+        value = value * 10 + static_cast<int>(c - '0');
+    }
+    if (value > 100)
+        return false;
+    if (percent != nullptr)
+        *percent = value;
+    return true;
+}
+
 bool known_command(const std::string &id)
 {
     return id == "system-menu" || id == "system-monitor" || id == "disk-usage" || id == "wifi"
@@ -63,7 +86,7 @@ bool known_command(const std::string &id)
 
 bool internal_volume(const std::string &id)
 {
-    return id == "volume-up" || id == "volume-down" || id == "volume-toggle-mute";
+    return id == "volume-up" || id == "volume-down" || id == "volume-toggle-mute" || volume_level_id(id, nullptr);
 }
 
 std::vector<std::string> command_argv(const std::string &id, const std::string &home)
@@ -74,10 +97,46 @@ std::vector<std::string> command_argv(const std::string &id, const std::string &
     if (id == "system-monitor")
         return {"dex", prefix + "/.local/share/applications/system-monitor.desktop"};
     if (id == "disk-usage")
-        return {"alacritty", "-e", "ncdu", prefix};
+        return {"alacritty", "--class", "up-disk", "-e", "ncdu", prefix};
     if (id == "wifi")
         return {"dex", prefix + "/.local/share/applications/wifi-controls.desktop"};
     return {};
+}
+
+bool disk_terminal_cmdline(const std::string &cmdline)
+{
+    std::vector<std::string> args;
+    std::string current;
+    for (unsigned char c : cmdline) {
+        if (c == '\0') {
+            if (!current.empty())
+                args.push_back(std::move(current));
+            current.clear();
+        } else {
+            current.push_back(static_cast<char>(c));
+        }
+    }
+    if (!current.empty())
+        args.push_back(std::move(current));
+    if (args.empty())
+        return false;
+    const std::string &bin = args[0];
+    const auto slash = bin.rfind('/');
+    const std::string base = slash == std::string::npos ? bin : bin.substr(slash + 1);
+    if (base != "alacritty")
+        return false;
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        const std::string &arg = args[i];
+        const auto arg_slash = arg.rfind('/');
+        const std::string arg_base = arg_slash == std::string::npos ? arg : arg.substr(arg_slash + 1);
+        if (arg_base == "ncdu")
+            return true;
+        if (arg == "--class=up-disk")
+            return true;
+        if (arg == "--class" && i + 1 < args.size() && args[i + 1] == "up-disk")
+            return true;
+    }
+    return false;
 }
 
 bool argv_uses_shell(const std::vector<std::string> &argv)
@@ -101,6 +160,9 @@ std::string passwd_home()
 
 bool ActionRunner::replace_argv(const std::string &id, const std::vector<std::string> &argv)
 {
+    // A drag must not become a spawn. Level ids stay internal.
+    if (volume_level_id(id, nullptr))
+        return false;
     if (!known_command(id) || argv.empty() || argv.size() > 8 || argv_uses_shell(argv))
         return false;
     for (const std::string &arg : argv) {
@@ -109,6 +171,11 @@ bool ActionRunner::replace_argv(const std::string &id, const std::vector<std::st
     }
     replacements_[id] = argv;
     return true;
+}
+
+bool ActionRunner::uses_replacement(const std::string &id) const
+{
+    return replacements_.find(id) != replacements_.end();
 }
 
 std::vector<std::string> ActionRunner::argv_for(const std::string &id, const std::string &home) const

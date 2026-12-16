@@ -38,6 +38,9 @@ enum class DrawOpKind {
     Fill,
     FillRect,
     StrokeRect,
+    FillCircle,
+    StrokeCircle,
+    StrokeLine,
     FillText,
     MeasureText,
     DrawImage,
@@ -52,6 +55,8 @@ struct DrawOp {
     double y = 0;
     double w = 0;
     double h = 0;
+    double x2 = 0;
+    double y2 = 0;
     double size = 0;
     double line_width = 1;
     std::string color;
@@ -242,6 +247,7 @@ struct JsRealm::State {
     bool schedule_posted = false;
     int hook_depth = 0;
     int commands_this_hook = 0;
+    std::string hook_label;
     int stack = 0;
     int grant_w = 48;
     int grant_h = 48;
@@ -279,8 +285,8 @@ struct JsRealm::State {
     void call_surface(const char *hook, int argc, JSValueConst *argv, bool own_hook);
     void hide_card();
     void destroy_card();
-    bool allow_command() const;
-    void note_command();
+    bool allow_command(const std::string &id) const;
+    void note_command(bool stamp_window);
     JSValue parse_snapshot(const std::string &json);
     void measure(const TextOpts &opts, const QString &text, double *width, double *height) const;
     QFont text_font(const std::string &font_name, double size, bool size_set) const;
@@ -305,11 +311,11 @@ struct HookGuard {
     HookGuard(JsRealm::State *owner, const char *name)
         : state(owner)
     {
-        (void)name;
         if (state == nullptr || state->ctx == nullptr || !state->alive)
             return;
         if (state->hook_depth == 0) {
             state->commands_this_hook = 0;
+            state->hook_label = name == nullptr ? std::string() : std::string(name);
             state->interrupt_fired = false;
             state->deadline = std::chrono::steady_clock::now() + kHookBudget;
             state->deadline_armed = true;
@@ -325,6 +331,7 @@ struct HookGuard {
         --state->hook_depth;
         if (state->hook_depth != 0)
             return;
+        state->hook_label.clear();
         state->deadline_armed = false;
         const bool dead = state->owner == nullptr || !state->owner->alive();
         const bool need_close = state->close_deferred;
@@ -755,17 +762,20 @@ extern "C" JSValue js_shell_invoke(JSContext *ctx, JSValueConst, int argc, JSVal
         return throw_named(ctx, "UnknownCommand");
     if (kind == CommandKind::Unbound)
         return throw_named(ctx, "CommandUnbound");
-    if (!state->allow_command())
+    if (!state->allow_command(id))
         return throw_named(ctx, "CommandRate");
     bool ok = false;
+    // A pointer drag may set the level on every move. That still uses the one
+    // command allowed in this hook, and it does not fill the 4-per-second window.
+    const bool pointer_level = state->hook_label == "onPointer" && volume_level_id(id, nullptr);
     if (kind == CommandKind::Internal) {
         if (state->internal_fn) {
-            state->note_command();
+            state->note_command(!pointer_level);
             state->internal_fn(id);
             ok = true;
         }
     } else if (kind == CommandKind::Spawn) {
-        state->note_command();
+        state->note_command(true);
         ok = state->actions->run(id, state->home);
     }
     JSValue obj = bare_object(ctx);
@@ -922,6 +932,119 @@ extern "C" JSValue js_ctx_stroke_rect(JSContext *ctx, JSValueConst, int argc, JS
     op.y = box[1];
     op.w = box[2];
     op.h = box[3];
+    op.color = color;
+    op.line_width = line;
+    if (!push_draw(ctx, state, op, false, false))
+        return JS_EXCEPTION;
+    return JS_UNDEFINED;
+}
+
+bool read_color_arg(JSContext *ctx, int argc, JSValueConst *argv, int index, const char *what, std::string *color)
+{
+    if (color == nullptr || argc <= index || !JS_IsString(argv[index])) {
+        JS_ThrowTypeError(ctx, what);
+        return false;
+    }
+    const char *text = JS_ToCString(ctx, argv[index]);
+    if (text == nullptr)
+        return false;
+    *color = text;
+    JS_FreeCString(ctx, text);
+    if (!color_ok(*color)) {
+        JS_ThrowRangeError(ctx, "color");
+        return false;
+    }
+    return true;
+}
+
+bool read_line_width(JSContext *ctx, int argc, JSValueConst *argv, int index, double *line)
+{
+    if (line == nullptr)
+        return false;
+    *line = 1;
+    if (argc <= index || JS_IsUndefined(argv[index]))
+        return true;
+    if (JS_ToFloat64(ctx, line, argv[index]) < 0)
+        return false;
+    if (!std::isfinite(*line) || *line <= 0.0) {
+        JS_ThrowRangeError(ctx, "lineWidth");
+        return false;
+    }
+    return true;
+}
+
+extern "C" JSValue js_ctx_fill_circle(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
+{
+    JsRealm::State *state = state_of(ctx);
+    if (!require_draw(ctx, state))
+        return JS_EXCEPTION;
+    double at[3];
+    if (!numbers(ctx, argc, argv, 3, at))
+        return JS_EXCEPTION;
+    if (!(at[2] > 0.0))
+        return JS_ThrowRangeError(ctx, "radius");
+    std::string color;
+    if (!read_color_arg(ctx, argc, argv, 3, "fillCircle", &color))
+        return JS_EXCEPTION;
+    DrawOp op;
+    op.kind = DrawOpKind::FillCircle;
+    op.x = at[0];
+    op.y = at[1];
+    op.w = at[2];
+    op.color = color;
+    if (!push_draw(ctx, state, op, false, false))
+        return JS_EXCEPTION;
+    return JS_UNDEFINED;
+}
+
+extern "C" JSValue js_ctx_stroke_circle(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
+{
+    JsRealm::State *state = state_of(ctx);
+    if (!require_draw(ctx, state))
+        return JS_EXCEPTION;
+    double at[3];
+    if (!numbers(ctx, argc, argv, 3, at))
+        return JS_EXCEPTION;
+    if (!(at[2] > 0.0))
+        return JS_ThrowRangeError(ctx, "radius");
+    std::string color;
+    if (!read_color_arg(ctx, argc, argv, 3, "strokeCircle", &color))
+        return JS_EXCEPTION;
+    double line = 1;
+    if (!read_line_width(ctx, argc, argv, 4, &line))
+        return JS_EXCEPTION;
+    DrawOp op;
+    op.kind = DrawOpKind::StrokeCircle;
+    op.x = at[0];
+    op.y = at[1];
+    op.w = at[2];
+    op.color = color;
+    op.line_width = line;
+    if (!push_draw(ctx, state, op, false, false))
+        return JS_EXCEPTION;
+    return JS_UNDEFINED;
+}
+
+extern "C" JSValue js_ctx_stroke_line(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
+{
+    JsRealm::State *state = state_of(ctx);
+    if (!require_draw(ctx, state))
+        return JS_EXCEPTION;
+    double at[4];
+    if (!numbers(ctx, argc, argv, 4, at))
+        return JS_EXCEPTION;
+    std::string color;
+    if (!read_color_arg(ctx, argc, argv, 4, "strokeLine", &color))
+        return JS_EXCEPTION;
+    double line = 1;
+    if (!read_line_width(ctx, argc, argv, 5, &line))
+        return JS_EXCEPTION;
+    DrawOp op;
+    op.kind = DrawOpKind::StrokeLine;
+    op.x = at[0];
+    op.y = at[1];
+    op.x2 = at[2];
+    op.y2 = at[3];
     op.color = color;
     op.line_width = line;
     if (!push_draw(ctx, state, op, false, false))
@@ -1096,6 +1219,9 @@ JSValue make_ctx(JSContext *ctx, int width, int height)
         {"fill", js_ctx_fill, 1},
         {"fillRect", js_ctx_fill_rect, 5},
         {"strokeRect", js_ctx_stroke_rect, 5},
+        {"fillCircle", js_ctx_fill_circle, 4},
+        {"strokeCircle", js_ctx_stroke_circle, 4},
+        {"strokeLine", js_ctx_stroke_line, 5},
         {"fillText", js_ctx_fill_text, 3},
         {"measureText", js_ctx_measure, 1},
         {"drawImage", js_ctx_image, 3},
@@ -1327,10 +1453,12 @@ void JsRealm::State::perform_close()
     }
 }
 
-bool JsRealm::State::allow_command() const
+bool JsRealm::State::allow_command(const std::string &id) const
 {
     if (commands_this_hook >= 1)
         return false;
+    if (hook_label == "onPointer" && volume_level_id(id, nullptr))
+        return true;
     const auto now = std::chrono::steady_clock::now();
     int fresh = 0;
     for (const auto stamp : command_stamps) {
@@ -1340,9 +1468,11 @@ bool JsRealm::State::allow_command() const
     return fresh < 4;
 }
 
-void JsRealm::State::note_command()
+void JsRealm::State::note_command(bool stamp_window)
 {
     ++commands_this_hook;
+    if (!stamp_window)
+        return;
     const auto now = std::chrono::steady_clock::now();
     command_stamps.push_back(now);
     while (!command_stamps.empty() && now - command_stamps.front() >= kCommandWindow)
@@ -1518,6 +1648,50 @@ QImage JsRealm::State::rasterize(int width, int height) const
             painter.setPen(pen);
             painter.setBrush(Qt::NoBrush);
             painter.drawRect(rect);
+            break;
+        }
+        case DrawOpKind::FillCircle: {
+            const QColor color = decoded_color(op.color);
+            if (!color.isValid() || !(op.w > 0.0) || !begin())
+                break;
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(color);
+            painter.drawEllipse(QRectF(op.x - op.w, op.y - op.w, op.w * 2.0, op.w * 2.0));
+            painter.setBrush(Qt::NoBrush);
+            painter.setRenderHint(QPainter::Antialiasing, false);
+            break;
+        }
+        case DrawOpKind::StrokeCircle: {
+            const QColor color = decoded_color(op.color);
+            if (!color.isValid() || !(op.w > 0.0) || !(op.line_width > 0.0) || !begin())
+                break;
+            QPen pen(color);
+            pen.setWidthF(op.line_width);
+            pen.setCosmetic(false);
+            pen.setCapStyle(Qt::RoundCap);
+            pen.setJoinStyle(Qt::RoundJoin);
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            painter.setPen(pen);
+            painter.setBrush(Qt::NoBrush);
+            painter.drawEllipse(QRectF(op.x - op.w, op.y - op.w, op.w * 2.0, op.w * 2.0));
+            painter.setRenderHint(QPainter::Antialiasing, false);
+            break;
+        }
+        case DrawOpKind::StrokeLine: {
+            const QColor color = decoded_color(op.color);
+            if (!color.isValid() || !(op.line_width > 0.0) || !begin())
+                break;
+            QPen pen(color);
+            pen.setWidthF(op.line_width);
+            pen.setCosmetic(false);
+            pen.setCapStyle(Qt::RoundCap);
+            pen.setJoinStyle(Qt::RoundJoin);
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            painter.setPen(pen);
+            painter.setBrush(Qt::NoBrush);
+            painter.drawLine(QPointF(op.x, op.y), QPointF(op.x2, op.y2));
+            painter.setRenderHint(QPainter::Antialiasing, false);
             break;
         }
         case DrawOpKind::FillText: {
