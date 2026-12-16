@@ -76,7 +76,9 @@ void check_throwers_and_import()
 void check_memory()
 {
     JsRealm realm("battery", "battery");
-    const char *source = "var s = \"x\"; var n = 0; while (n < 23) { s = s + s; n = n + 1; }";
+    // quickjs-ng 0.18 keeps s + s as a rope, so doubling does not malloc the
+    // logical bytes. repeat() asks for one flat buffer past the 4 MiB limit.
+    const char *source = "\"x\".repeat(5 * 1024 * 1024);";
     const JsStart status = realm.start(source, "main.js", {});
     expect(status == JsStart::Disabled && !realm.alive(), "memory limit disables the runtime", __LINE__);
     expect_str(realm.disable_reason(), "memory", "disable reason is memory", __LINE__);
