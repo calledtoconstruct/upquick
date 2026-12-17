@@ -13,6 +13,7 @@ class QKeyEvent;
 class QMouseEvent;
 class QPaintEvent;
 class QShowEvent;
+class QWheelEvent;
 
 // One override-redirect menu. The shell grabs the keyboard and reads key events
 // itself. Qt delivers a grab to the focused window, which is not this menu.
@@ -25,8 +26,9 @@ public:
     void close_menu();
     bool mapped() const;
     void set_frame(QImage image, bool replace, bool urgent);
+    void set_clear(bool clear);
     void set_key_handler(std::function<void(const std::string &key)> fn);
-    void set_pointer_handler(std::function<void(const char *type, double x, double y)> fn);
+    void set_pointer_handler(std::function<void(const char *type, double x, double y, int delta)> fn);
 
     bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *result) override;
 
@@ -36,6 +38,7 @@ protected:
     void paintEvent(QPaintEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
 
 private:
     void apply_x11();
@@ -45,10 +48,13 @@ private:
     void ungrab_keyboard();
     void take_key(const std::string &key);
 
+    void sync_kind();
+
     QImage frame_;
     bool grabbed_ = false;
     bool x11_ready_ = false;
     bool filter_on_ = false;
+    bool clear_ = false;
     std::function<void(const std::string &key)> key_fn_;
-    std::function<void(const char *type, double x, double y)> pointer_fn_;
+    std::function<void(const char *type, double x, double y, int delta)> pointer_fn_;
 };

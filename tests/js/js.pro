@@ -11,4 +11,5 @@ SOURCES = js_test.cc \
     ../../src/data/actions.cc \
     ../../src/data/requests.cc \
     ../../src/data/json.cc \
-    ../../src/menu/catalog.cc
+    ../../src/menu/catalog.cc \
+    ../../src/menu/background.cc

@@ -32,6 +32,8 @@ SOURCES = \
     data/actions.cc \
     data/requests.cc \
     menu/catalog.cc \
+    menu/arc.cc \
+    menu/background.cc \
     menu/window.cc \
     menu/host.cc \
     x11/atoms.cc \
@@ -68,6 +70,8 @@ HEADERS = \
     data/actions.h \
     data/requests.h \
     menu/catalog.h \
+    menu/arc.h \
+    menu/background.h \
     menu/window.h \
     x11/atoms.h \
     x11/outputs.h \

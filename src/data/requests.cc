@@ -764,6 +764,16 @@ ShellRequest shell_request(const std::string &action, const std::string &detail,
     }
     if (action == "select-wallpaper")
         return spawn_request({"up-select-desktop-image"});
+    if (action == "choose-wallpaper") {
+        if (!detail.empty())
+            return unbound_request();
+        return internal_request(action, detail);
+    }
+    if (action == "apply-wallpaper") {
+        if (detail.empty())
+            return unbound_request();
+        return spawn_request({"up-select-desktop-image", "--image", detail});
+    }
     if (action == "random-wallpaper")
         return spawn_request({"up-random-desktop-image"});
     if (action == "audio")

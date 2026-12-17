@@ -2,12 +2,14 @@
 
 #include "bar/layout.h"
 #include "data/actions.h"
+#include "menu/arc.h"
 #include "data/weather.h"
 #include "data/zones.h"
 #include "surface/surface.h"
 
 #include <QAbstractNativeEventFilter>
 #include <QByteArray>
+#include <QImage>
 
 #include <chrono>
 #include <cstdint>
@@ -87,8 +89,13 @@ private:
     void show_menu_realm(const std::string &slot);
     void close_menu();
     void on_menu_key(const std::string &key);
-    void on_menu_pointer(const char *type, double x, double y);
+    void on_menu_pointer(const char *type, double x, double y, int delta);
     void on_shell_request(const std::string &action, const std::string &detail);
+    void open_background_chooser();
+    void render_backgrounds(int width, int height);
+    void nudge_background(int direction);
+    void apply_background();
+    int current_background_index() const;
     void finish_shell_request(const std::string &action, const std::string &detail);
     void ensure_notify();
     void read_notify();
@@ -163,8 +170,19 @@ private:
     std::vector<std::unique_ptr<JsRealm>> realms_;
     QObject *posts_ = nullptr;
     CardPointerFilter *pointer_ = nullptr;
+    struct BackgroundShot {
+        std::string path;
+        std::string name;
+        QImage image;
+    };
+
     std::unique_ptr<MenuWindow> menu_;
     std::string menu_slot_;
+    bool background_open_ = false;
+    int background_index_ = 0;
+    std::vector<BackgroundShot> backgrounds_;
+    std::vector<ArcCard> background_cards_;
+    QImage background_frame_;
     std::string menu_page_ = "main";
     std::string apps_cache_ = "{\"apps\":[]}";
     std::string themes_cache_ = "{\"themes\":[]}";

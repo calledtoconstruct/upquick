@@ -1,12 +1,16 @@
 #include "data/actions.h"
+#include "data/requests.h"
 #include "js/runtime.h"
 #include "menu/catalog.h"
 
 #include <quickjs.h>
 
+#include "menu/background.h"
+
 #include <QApplication>
 #include <QColor>
 #include <QImage>
+#include <QImageReader>
 
 #include <cstdio>
 #include <fstream>
@@ -615,6 +619,24 @@ std::string menu_plugin()
     return read_text("../../plugins/menu/main.js");
 }
 
+void check_wallpaper_request()
+{
+    const ShellRequest choose = shell_request("choose-wallpaper", "", "/tmp", "/up", "");
+    expect(choose.kind == RequestKind::Internal, "choose-wallpaper stays in the shell", __LINE__);
+    const ShellRequest extra = shell_request("choose-wallpaper", "001.jpg", "/tmp", "/up", "");
+    expect(extra.kind == RequestKind::Unbound, "choose-wallpaper takes no name", __LINE__);
+    const ShellRequest apply = shell_request("apply-wallpaper", "001.jpg", "/tmp", "/up", "");
+    expect(apply.kind == RequestKind::Spawn, "apply-wallpaper runs the image command", __LINE__);
+    expect(apply.argv.size() == 3 && apply.argv[1] == "--image" && apply.argv[2] == "001.jpg",
+           "apply-wallpaper passes the image name", __LINE__);
+    if (!apply.argv.empty())
+        expect(apply.argv[0] == "up-select-desktop-image", "apply-wallpaper uses the desktop image command", __LINE__);
+    const ShellRequest slash = shell_request("apply-wallpaper", "dark/001.jpg", "/tmp", "/up", "");
+    expect(slash.kind == RequestKind::Unknown, "a path is not an image name", __LINE__);
+    const ShellRequest blank = shell_request("apply-wallpaper", "", "/tmp", "/up", "");
+    expect(blank.kind == RequestKind::Unbound, "apply-wallpaper needs an image name", __LINE__);
+}
+
 void check_menu_plugin()
 {
     const std::string source = menu_plugin();
@@ -668,9 +690,75 @@ void check_menu_plugin()
     realm.key_card("z");
     realm.draw_card();
     expect(realm.alive(), "menu stays loaded", __LINE__);
+    expect_str(realm.global_string("query"), "z", "typing builds the search", __LINE__);
+    realm.show_card();
+    expect_str(realm.global_string("query"), "", "opening the menu clears the search", __LINE__);
+    const char *update = "update";
+    for (const char *letter = update; *letter != '\0'; ++letter)
+        realm.key_card(std::string(1, *letter).c_str());
+    realm.key_card("Return");
+    expect_str(realm.global_string("query"), "", "choosing an item clears the search", __LINE__);
     realm.key_card("Escape");
     realm.draw_card();
     expect(realm.alive(), "escape keeps the menu loaded", __LINE__);
+}
+
+void check_background_over_plugin_cap()
+{
+    qunsetenv("QT_IMAGEIO_MAXALLOC");
+    QImageReader::setAllocationLimit(1);
+    QImage made(1000, 1000, QImage::Format_ARGB32);
+    made.fill(QColor(0x11, 0x22, 0x33));
+    const QString path = QStringLiteral("/tmp/upquick-bg-alloc.png");
+    expect(made.save(path), "wrote a picture over 1 MiB", __LINE__);
+    const QImage blocked(path);
+    expect(blocked.isNull(), "the 1 MiB cap still rejects the picture", __LINE__);
+    const QImage loaded = load_background_file(path);
+    expect(!loaded.isNull() && loaded.width() == 1000 && loaded.height() == 1000,
+           "a background loads past the plugin cap", __LINE__);
+    expect(QImageReader::allocationLimit() == 1, "the plugin cap is restored", __LINE__);
+    QImageReader::setAllocationLimit(1);
+}
+
+// Orientation 6 turns the stored portrait sideways: the top half becomes the right half.
+bool write_oriented_jpeg(const QString &path)
+{
+    QImage made(80, 160, QImage::Format_RGB32);
+    for (int y = 0; y < made.height(); ++y) {
+        const QRgb color = y < 80 ? qRgb(220, 0, 0) : qRgb(0, 0, 220);
+        for (int x = 0; x < made.width(); ++x)
+            made.setPixel(x, y, color);
+    }
+    if (!made.save(path, "JPEG", 100))
+        return false;
+    std::ifstream in(path.toStdString(), std::ios::binary);
+    std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (bytes.size() < 2 || bytes[0] != 0xff || bytes[1] != 0xd8)
+        return false;
+    const unsigned char exif[] = {
+        0xff, 0xe1, 0x00, 0x22, 'E', 'x', 'i', 'f', 0, 0, 'I', 'I', 0x2a, 0, 8, 0, 0, 0, 1, 0,
+        0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0};
+    bytes.insert(bytes.begin() + 2, exif, exif + sizeof exif);
+    std::ofstream out(path.toStdString(), std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    return static_cast<bool>(out);
+}
+
+void check_background_orientation()
+{
+    qunsetenv("QT_IMAGEIO_MAXALLOC");
+    QImageReader::setAllocationLimit(1);
+    const QString path = QStringLiteral("/tmp/upquick-bg-orient.jpg");
+    expect(write_oriented_jpeg(path), "wrote a sideways background", __LINE__);
+    const QImage loaded = load_background_file(path);
+    expect(loaded.width() == 160 && loaded.height() == 80, "a background turns with its Exif orientation", __LINE__);
+    if (loaded.width() == 160 && loaded.height() == 80) {
+        const QColor right = loaded.pixelColor(140, 40);
+        const QColor left = loaded.pixelColor(20, 40);
+        expect(right.red() > 180 && right.blue() < 40, "the top of the file is the right side", __LINE__);
+        expect(left.blue() > 180 && left.red() < 40, "the bottom of the file is the left side", __LINE__);
+    }
+    QImageReader::setAllocationLimit(1);
 }
 
 } // namespace
@@ -690,7 +778,10 @@ int main(int argc, char **argv)
     check_world_clock_card();
     check_desktop_entries();
     check_shell_request();
+    check_wallpaper_request();
     check_menu_plugin();
+    check_background_over_plugin_cap();
+    check_background_orientation();
     if (g_failures != 0) {
         std::fprintf(stderr, "upquick: js_test %d failed\n", g_failures);
         return 1;

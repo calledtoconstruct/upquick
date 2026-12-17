@@ -79,7 +79,7 @@ var tree = {
     { label: "Font", page: "fonts" }
   ],
   wallpaper: [
-    { label: "Select", action: "select-wallpaper" },
+    { label: "Select", action: "choose-wallpaper" },
     { label: "Random", action: "random-wallpaper" }
   ],
   setup: [
@@ -380,8 +380,13 @@ function activate() {
     rebuild();
     return;
   }
-  if (row.action)
+  if (row.action) {
+    query = "";
+    cursor = 0;
+    scroll = 0;
+    rebuild();
     ask(row);
+  }
 }
 
 function onKey(event) {
@@ -496,6 +501,9 @@ function load(shell) {
   shell.onSurface = function (surface) {
     surface.requestSize({ width: WIDTH, height: HEIGHT });
     surface.onShow = function () {
+      query = "";
+      cursor = 0;
+      scroll = 0;
       try {
         loadLists();
       } catch (error) {

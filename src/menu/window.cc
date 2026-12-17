@@ -9,6 +9,7 @@
 #include <QPaintEvent>
 #include <QPainter>
 #include <QShowEvent>
+#include <QWheelEvent>
 #include <QtGui/qguiapplication_platform.h>
 
 #include <cstdint>
@@ -39,6 +40,10 @@ std::string key_name(std::uint32_t keysym)
         return "Left";
     case 0xff53:
         return "Right";
+    case 0xffab:
+        return "+";
+    case 0xffad:
+        return "-";
     default:
         break;
     }
@@ -67,6 +72,10 @@ std::string key_name(const QKeyEvent *event)
         return "Left";
     case Qt::Key_Right:
         return "Right";
+    case Qt::Key_Plus:
+        return "+";
+    case Qt::Key_Minus:
+        return "-";
     default:
         break;
     }
@@ -163,6 +172,7 @@ void MenuWindow::open_at(int origin_x, int origin_y, int area_w, int area_h, int
     // Override-redirect has to be set while the window is still unmapped.
     winId();
     apply_x11();
+    sync_kind();
     show();
     raise();
     activateWindow();
@@ -194,7 +204,15 @@ void MenuWindow::set_key_handler(std::function<void(const std::string &)> fn)
     key_fn_ = std::move(fn);
 }
 
-void MenuWindow::set_pointer_handler(std::function<void(const char *, double, double)> fn)
+void MenuWindow::set_clear(bool clear)
+{
+    clear_ = clear;
+    setAttribute(Qt::WA_TranslucentBackground, clear);
+    setAttribute(Qt::WA_NoSystemBackground, clear);
+    setAutoFillBackground(!clear);
+}
+
+void MenuWindow::set_pointer_handler(std::function<void(const char *, double, double, int)> fn)
 {
     pointer_fn_ = std::move(fn);
 }
@@ -218,7 +236,13 @@ void MenuWindow::hideEvent(QHideEvent *event)
 void MenuWindow::paintEvent(QPaintEvent *)
 {
     QPainter painter(this);
-    painter.fillRect(rect(), QColor(0x1e, 0x1e, 0x2e));
+    if (clear_) {
+        painter.setCompositionMode(QPainter::CompositionMode_Source);
+        painter.fillRect(rect(), Qt::transparent);
+        painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+    } else {
+        painter.fillRect(rect(), QColor(0x1e, 0x1e, 0x2e));
+    }
     if (!frame_.isNull())
         painter.drawImage(rect(), frame_);
 }
@@ -239,7 +263,15 @@ void MenuWindow::keyPressEvent(QKeyEvent *event)
 void MenuWindow::mousePressEvent(QMouseEvent *event)
 {
     if (event != nullptr && pointer_fn_)
-        pointer_fn_("down", event->position().x(), event->position().y());
+        pointer_fn_("down", event->position().x(), event->position().y(), 0);
+    if (event != nullptr)
+        event->accept();
+}
+
+void MenuWindow::wheelEvent(QWheelEvent *event)
+{
+    if (event != nullptr && pointer_fn_)
+        pointer_fn_("wheel", event->position().x(), event->position().y(), event->angleDelta().y());
     if (event != nullptr)
         event->accept();
 }
@@ -251,6 +283,17 @@ bool MenuWindow::nativeEventFilter(const QByteArray &eventType, void *message, q
     auto *event = static_cast<xcb_generic_event_t *>(message);
     const uint8_t code = event->response_type & 0x7f;
     const xcb_window_t window = static_cast<xcb_window_t>(winId());
+    if (code == XCB_BUTTON_PRESS) {
+        auto *button = reinterpret_cast<xcb_button_press_event_t *>(event);
+        if (button->event != window)
+            return false;
+        if (button->detail == 4 || button->detail == 5) {
+            if (pointer_fn_)
+                pointer_fn_("wheel", button->event_x, button->event_y, button->detail == 4 ? 120 : -120);
+            return true;
+        }
+        return false;
+    }
     if (code == XCB_MAP_NOTIFY) {
         auto *mapped = reinterpret_cast<xcb_map_notify_event_t *>(event);
         if (mapped->window == window)
@@ -285,6 +328,24 @@ void MenuWindow::apply_x11()
         set_popup_menu_type(xcb, window, atoms);
     xcb_flush(xcb);
     x11_ready_ = true;
+}
+
+void MenuWindow::sync_kind()
+{
+    xcb_connection_t *xcb = connection();
+    if (xcb == nullptr)
+        return;
+    const xcb_window_t window = static_cast<xcb_window_t>(winId());
+    if (window == XCB_NONE)
+        return;
+    const PopupAtoms atoms = intern_popup_atoms(xcb);
+    if (clear_) {
+        if (atoms.window_type != XCB_ATOM_NONE)
+            xcb_delete_property(xcb, window, atoms.window_type);
+    } else {
+        set_popup_menu_type(xcb, window, atoms);
+    }
+    xcb_flush(xcb);
 }
 
 void MenuWindow::install_filter()
