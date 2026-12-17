@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/requests.h"
+
 #include <map>
 #include <string>
 #include <vector>
@@ -45,6 +47,9 @@ public:
     bool uses_replacement(const std::string &id) const;
     CommandKind classify(const std::string &id, const std::string &home) const;
     bool run(const std::string &id, const std::string &home);
+    // Records argv. posix_spawnp runs only for Spawn when hook is null.
+    // Internal records and does not spawn.
+    bool request(const ShellRequest &req);
     void reap();
 
 private:

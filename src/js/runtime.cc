@@ -32,6 +32,8 @@ constexpr auto kCommandWindow = std::chrono::seconds(1);
 
 const char *kSources[] = {
     "time", "battery", "cpu", "memory", "disk", "network", "volume", "i3", "theme", "weather", "zones",
+    "apps", "themes", "fonts", "keys", "menu-page", "power", "lock", "screens", "notifications", "ai",
+    "bar-order", "pick",
 };
 
 enum class DrawOpKind {
@@ -267,6 +269,7 @@ struct JsRealm::State {
     std::vector<DrawOp> good;
     ActionRunner *actions = nullptr;
     std::function<void(const std::string &)> internal_fn;
+    std::function<void(const std::string &, const std::string &)> request_fn;
     std::function<std::string(const std::string &)> snapshot_fn;
     std::function<JsGrant(double, double, bool)> grant_fn;
     std::function<void()> close_fn;
@@ -778,6 +781,59 @@ extern "C" JSValue js_shell_invoke(JSContext *ctx, JSValueConst, int argc, JSVal
         state->note_command(true);
         ok = state->actions->run(id, state->home);
     }
+    JSValue obj = bare_object(ctx);
+    if (JS_IsException(obj))
+        return JS_EXCEPTION;
+    if (!define_value(ctx, obj, "ok", JS_NewBool(ctx, ok), JS_PROP_C_W_E)) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+    return obj;
+}
+
+extern "C" JSValue js_shell_request(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
+{
+    JsRealm::State *state = state_of(ctx);
+    if (state == nullptr || !state->alive)
+        return throw_named(ctx, "UnknownCommand");
+    if (argc > 2)
+        return throw_named(ctx, "CommandArgs");
+    if (argc < 1 || !JS_IsString(argv[0]))
+        return throw_named(ctx, "UnknownCommand");
+    const char *text = JS_ToCString(ctx, argv[0]);
+    if (text == nullptr)
+        return JS_EXCEPTION;
+    const std::string action(text);
+    JS_FreeCString(ctx, text);
+    if (!command_token(action) || state->actions == nullptr)
+        return throw_named(ctx, "UnknownCommand");
+    std::string detail;
+    if (argc >= 2 && !JS_IsUndefined(argv[1]) && !JS_IsNull(argv[1])) {
+        if (!JS_IsString(argv[1]))
+            return throw_named(ctx, "CommandArgs");
+        const char *extra = JS_ToCString(ctx, argv[1]);
+        if (extra == nullptr)
+            return JS_EXCEPTION;
+        detail.assign(extra);
+        JS_FreeCString(ctx, extra);
+        if (!request_detail_ok(detail))
+            return throw_named(ctx, "CommandArgs");
+    }
+    const char *root_env = std::getenv("UP_ROOT");
+    const char *data_env = std::getenv("XDG_DATA_DIRS");
+    const ShellRequest request = shell_request(
+        action, detail, state->home, root_env == nullptr ? std::string() : std::string(root_env),
+        data_env == nullptr ? std::string() : std::string(data_env));
+    if (request.kind == RequestKind::Unknown)
+        return throw_named(ctx, "UnknownCommand");
+    if (request.kind == RequestKind::Unbound)
+        return throw_named(ctx, "CommandUnbound");
+    if (!state->allow_command(action))
+        return throw_named(ctx, "CommandRate");
+    state->note_command(true);
+    const bool ok = state->actions->request(request);
+    if (ok && state->request_fn)
+        state->request_fn(action, detail);
     JSValue obj = bare_object(ctx);
     if (JS_IsException(obj))
         return JS_EXCEPTION;
@@ -1835,7 +1891,8 @@ bool JsRealm::State::install_host()
         ok = false;
     if (ok)
         ok = bind_fn(ctx, shell, "measureText", js_shell_measure, 1)
-            && bind_fn(ctx, shell, "invoke", js_shell_invoke, 1);
+            && bind_fn(ctx, shell, "invoke", js_shell_invoke, 1)
+            && bind_fn(ctx, shell, "request", js_shell_request, 2);
     if (ok)
         ok = define_value(ctx, shell, "onSurface", JS_UNDEFINED, JS_PROP_WRITABLE | JS_PROP_THROW);
     if (ok)
@@ -1922,7 +1979,7 @@ bool make_surface(JsRealm::State *state)
     bool ok = bind_fn(state->ctx, obj, "requestSize", js_request_size, 1)
         && bind_fn(state->ctx, obj, "close", js_surface_close, 0)
         && bind_fn(state->ctx, obj, "invalidate", js_surface_invalidate, 0);
-    const char *handlers[] = {"onShow", "onHide", "onDestroy", "onResize", "onDraw", "onPointer"};
+    const char *handlers[] = {"onShow", "onHide", "onDestroy", "onResize", "onDraw", "onPointer", "onKey"};
     for (const char *handler : handlers) {
         if (!ok)
             break;
@@ -2072,6 +2129,12 @@ void JsRealm::bind_frame(std::function<void(QImage image, bool replace, bool urg
 {
     if (state_ != nullptr)
         state_->frame_fn = std::move(fn);
+}
+
+void JsRealm::bind_request(std::function<void(const std::string &, const std::string &)> fn)
+{
+    if (state_ != nullptr)
+        state_->request_fn = std::move(fn);
 }
 
 JsStart JsRealm::start(const std::string &source, const std::string &filename, std::vector<JsAsset> assets)
@@ -2280,6 +2343,22 @@ void JsRealm::pointer_card(const char *type, const char *button, double x, doubl
     define_value(state_->ctx, event, "delta", JS_NewInt32(state_->ctx, delta), JS_PROP_C_W_E);
     JSValue args[1] = {event};
     state_->call_surface("onPointer", 1, args, state_->hook_depth == 0);
+    if (state_->ctx != nullptr)
+        JS_FreeValue(state_->ctx, event);
+}
+
+void JsRealm::key_card(const char *key)
+{
+    if (state_ == nullptr || !alive() || state_->phase != State::Phase::Open || state_->ctx == nullptr)
+        return;
+    JSValue event = bare_object(state_->ctx);
+    if (JS_IsException(event)) {
+        clear_exception(state_->ctx);
+        return;
+    }
+    define_value(state_->ctx, event, "key", JS_NewString(state_->ctx, key == nullptr ? "" : key), JS_PROP_C_W_E);
+    JSValue args[1] = {event};
+    state_->call_surface("onKey", 1, args, state_->hook_depth == 0);
     if (state_->ctx != nullptr)
         JS_FreeValue(state_->ctx, event);
 }

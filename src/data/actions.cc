@@ -205,6 +205,28 @@ CommandKind ActionRunner::classify(const std::string &id, const std::string &hom
     return CommandKind::Unbound;
 }
 
+bool ActionRunner::request(const ShellRequest &req)
+{
+    if (req.kind != RequestKind::Spawn && req.kind != RequestKind::Internal)
+        return false;
+    if (req.argv.empty() || argv_uses_shell(req.argv))
+        return false;
+    recorded.push_back(req.argv);
+    if (hook != nullptr) {
+        hook(req.argv, hook_user);
+        return true;
+    }
+    if (req.kind == RequestKind::Internal)
+        return true;
+    int pid = -1;
+    if (!spawn_no_shell(req.argv, &pid))
+        return false;
+    if (pid > 0)
+        child_pids_.push_back(pid);
+    ++posix_spawns;
+    return true;
+}
+
 bool ActionRunner::run(const std::string &id, const std::string &home)
 {
     const std::vector<std::string> argv = argv_for(id, home);

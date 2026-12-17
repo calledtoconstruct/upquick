@@ -1,0 +1,5 @@
+{
+  "id": "menu",
+  "slot": "menu",
+  "entry": "main.js"
+}

@@ -20,7 +20,13 @@ public:
     ProcessLock &operator=(const ProcessLock &) = delete;
 
     bool acquire();
+    // Non-blocking. busy is true when another upquick holds the lock.
+    bool acquire_immediate(bool *busy);
 
 private:
     int fd_ = -1;
 };
+
+std::string upquick_runtime_path(const char *suffix);
+bool upquick_write_runtime(const char *suffix, const std::string &body);
+bool upquick_take_runtime(const char *suffix, std::string *body);

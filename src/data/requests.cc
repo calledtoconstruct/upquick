@@ -1,0 +1,925 @@
+#include "data/requests.h"
+
+#include "data/actions.h"
+#include "data/json.h"
+#include "menu/catalog.h"
+
+#include <algorithm>
+#include <cerrno>
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <fstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace {
+
+ShellRequest unknown_request()
+{
+    return {};
+}
+
+ShellRequest unbound_request()
+{
+    ShellRequest request;
+    request.kind = RequestKind::Unbound;
+    return request;
+}
+
+ShellRequest internal_request(const std::string &action, const std::string &detail)
+{
+    ShellRequest request;
+    request.kind = RequestKind::Internal;
+    request.argv = {"internal", action, detail};
+    return request;
+}
+
+ShellRequest spawn_request(std::vector<std::string> argv)
+{
+    if (argv.empty() || argv_uses_shell(argv))
+        return unbound_request();
+    ShellRequest request;
+    request.kind = RequestKind::Spawn;
+    request.argv = std::move(argv);
+    return request;
+}
+
+std::string root_of(const std::string &up_root)
+{
+    if (!up_root.empty())
+        return up_root;
+    return "/usr/local/share/up";
+}
+
+std::string script_path(const std::string &up_root, const char *name)
+{
+    return root_of(up_root) + "/configs/scripts/" + name;
+}
+
+std::string config_root(const std::string &home)
+{
+    const char *xdg = std::getenv("XDG_CONFIG_HOME");
+    if (xdg != nullptr && xdg[0] != '\0')
+        return xdg;
+    if (home.empty())
+        return {};
+    return home + "/.config";
+}
+
+std::string config_up(const std::string &home)
+{
+    const std::string root = config_root(home);
+    if (root.empty())
+        return {};
+    return root + "/up";
+}
+
+std::string state_up(const std::string &home)
+{
+    const char *xdg = std::getenv("XDG_STATE_HOME");
+    if (xdg != nullptr && xdg[0] != '\0')
+        return std::string(xdg) + "/up";
+    if (home.empty())
+        return {};
+    return home + "/.local/state/up";
+}
+
+bool mkdir_p(const std::string &path)
+{
+    if (path.empty() || path[0] != '/')
+        return false;
+    std::string current;
+    for (std::size_t i = 0; i < path.size(); ++i) {
+        current.push_back(path[i]);
+        if (path[i] != '/' && i + 1 != path.size())
+            continue;
+        if (current.size() <= 1)
+            continue;
+        if (current.back() == '/' && current.size() > 1)
+            current.pop_back();
+        if (mkdir(current.c_str(), 0700) != 0 && errno != EEXIST)
+            return false;
+        if (path[i] == '/' && current.back() != '/')
+            current.push_back('/');
+    }
+    return true;
+}
+
+std::string read_file(const std::string &path, std::size_t cap)
+{
+    std::ifstream input(path);
+    if (!input)
+        return {};
+    std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    if (text.size() > cap)
+        text.resize(cap);
+    return text;
+}
+
+bool write_file(const std::string &path, const std::string &body)
+{
+    const auto slash = path.rfind('/');
+    if (slash == std::string::npos || slash == 0)
+        return false;
+    if (!mkdir_p(path.substr(0, slash)))
+        return false;
+    const std::string temporary = path + ".tmp";
+    {
+        std::ofstream output(temporary, std::ios::trunc);
+        if (!output)
+            return false;
+        output << body;
+        if (!output)
+            return false;
+    }
+    if (std::rename(temporary.c_str(), path.c_str()) != 0)
+        return false;
+    return true;
+}
+
+bool slug_ok(const std::string &text)
+{
+    if (text.empty() || text.size() > 64 || text[0] == '-')
+        return false;
+    for (unsigned char c : text) {
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'))
+            return false;
+    }
+    return true;
+}
+
+bool one_of(const std::string &text, const char *a, const char *b, const char *c)
+{
+    return text == a || text == b || text == c;
+}
+
+struct PowerSettings {
+    std::string profile = "balanced";
+    std::string lid = "suspend";
+};
+
+PowerSettings load_power(const std::string &home)
+{
+    PowerSettings settings;
+    const std::string path = config_up(home);
+    if (path.empty())
+        return settings;
+    JsonValue root;
+    if (!json_parse(read_file(path + "/power.json", 8192), &root))
+        return settings;
+    if (const JsonValue *profile = root.find("profile")) {
+        if (profile->type == JsonValue::Type::String
+            && one_of(profile->text, "performance", "balanced", "power-saver"))
+            settings.profile = profile->text;
+    }
+    if (const JsonValue *lid = root.find("lid")) {
+        if (lid->type == JsonValue::Type::String && one_of(lid->text, "suspend", "lock", "ignore"))
+            settings.lid = lid->text;
+    }
+    return settings;
+}
+
+bool save_power(const std::string &home, const PowerSettings &settings)
+{
+    const std::string path = config_up(home);
+    if (path.empty())
+        return false;
+    JsonWriter writer;
+    writer.begin_object();
+    writer.key("profile");
+    writer.string(settings.profile);
+    writer.key("lid");
+    writer.string(settings.lid);
+    writer.end_object();
+    return write_file(path + "/power.json", writer.str() + "\n");
+}
+
+std::string lock_theme_name(const std::string &home)
+{
+    const std::string path = config_up(home);
+    if (path.empty())
+        return "ink";
+    std::string name = read_file(path + "/lock-theme", 64);
+    while (!name.empty() && (name.back() == '\n' || name.back() == '\r' || name.back() == ' '))
+        name.pop_back();
+    if (name == "ink" || name == "paper" || name == "pine" || name == "night" || name == "clock")
+        return name;
+    return "ink";
+}
+
+std::string lock_color(const std::string &theme)
+{
+    if (theme == "paper")
+        return "f4f1ea";
+    if (theme == "pine")
+        return "1f6b4a";
+    if (theme == "night")
+        return "1e1e2e";
+    return "000000";
+}
+
+bool provider_ok(const std::string &name)
+{
+    if (name.empty() || name.size() > 32 || name[0] < 'a' || name[0] > 'z')
+        return false;
+    for (unsigned char c : name) {
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'))
+            return false;
+    }
+    return true;
+}
+
+bool parse_count(const std::string &text, int *out)
+{
+    if (text.empty() || text.size() > 9 || out == nullptr)
+        return false;
+    int value = 0;
+    for (unsigned char c : text) {
+        if (c < '0' || c > '9')
+            return false;
+        value = value * 10 + static_cast<int>(c - '0');
+    }
+    if (value > 100000000)
+        return false;
+    *out = value;
+    return true;
+}
+
+struct LedgerEntry {
+    long long time = 0;
+    std::string provider;
+    int tokens = 0;
+};
+
+std::vector<LedgerEntry> load_ledger(const std::string &path)
+{
+    std::vector<LedgerEntry> entries;
+    JsonValue root;
+    if (!json_parse(read_file(path, 1024 * 1024), &root))
+        return entries;
+    const JsonValue *list = root.find("entries");
+    if (list == nullptr || list->type != JsonValue::Type::Array)
+        return entries;
+    for (const JsonValue &item : list->array) {
+        if (item.type != JsonValue::Type::Object)
+            continue;
+        const JsonValue *provider = item.find("provider");
+        const JsonValue *tokens = item.find("tokens");
+        const JsonValue *when = item.find("time");
+        if (provider == nullptr || provider->type != JsonValue::Type::String || !provider_ok(provider->text))
+            continue;
+        if (tokens == nullptr)
+            continue;
+        LedgerEntry entry;
+        entry.provider = provider->text;
+        entry.tokens = tokens->as_int(0);
+        entry.time = when == nullptr ? 0 : when->as_int(0);
+        if (entry.tokens < 0 || entry.tokens > 100000000)
+            continue;
+        entries.push_back(std::move(entry));
+    }
+    return entries;
+}
+
+bool save_ledger(const std::string &path, const std::vector<LedgerEntry> &entries)
+{
+    JsonWriter writer;
+    writer.begin_object();
+    writer.key("entries");
+    writer.begin_array();
+    for (const LedgerEntry &entry : entries) {
+        writer.begin_object();
+        writer.key("time");
+        writer.integer(entry.time);
+        writer.key("provider");
+        writer.string(entry.provider);
+        writer.key("tokens");
+        writer.integer(entry.tokens);
+        writer.end_object();
+    }
+    writer.end_array();
+    writer.end_object();
+    return write_file(path, writer.str() + "\n");
+}
+
+bool bar_slot(const std::string &id)
+{
+    return id == "cpu" || id == "memory" || id == "filesystem" || id == "network" || id == "volume"
+        || id == "battery" || id == "weather" || id == "world-clock" || id == "date";
+}
+
+std::vector<std::string> builtin_order()
+{
+    return {"cpu", "memory", "filesystem", "network", "volume", "battery", "weather", "world-clock", "date"};
+}
+
+std::vector<std::string> read_order(const std::string &text)
+{
+    std::vector<std::string> order;
+    std::string line;
+    for (std::size_t i = 0; i <= text.size(); ++i) {
+        if (i != text.size() && text[i] != '\n') {
+            if (text[i] != '\r')
+                line.push_back(text[i]);
+            continue;
+        }
+        while (!line.empty() && (line.back() == ' ' || line.back() == '\t'))
+            line.pop_back();
+        std::size_t start = 0;
+        while (start < line.size() && (line[start] == ' ' || line[start] == '\t'))
+            ++start;
+        std::string item = line.substr(start);
+        line.clear();
+        const auto space = item.find_first_of(" \t");
+        if (space != std::string::npos)
+            item.resize(space);
+        if (!bar_slot(item))
+            continue;
+        bool seen = false;
+        for (const std::string &have : order) {
+            if (have == item)
+                seen = true;
+        }
+        if (!seen)
+            order.push_back(item);
+    }
+    for (const std::string &id : builtin_order()) {
+        bool seen = false;
+        for (const std::string &have : order) {
+            if (have == id)
+                seen = true;
+        }
+        if (!seen)
+            order.push_back(id);
+    }
+    return order;
+}
+
+bool move_bar(const std::string &home, const std::string &detail)
+{
+    const auto plus = detail.rfind('+');
+    if (plus == std::string::npos || plus == 0 || plus + 1 >= detail.size())
+        return false;
+    const std::string id = detail.substr(0, plus);
+    const std::string direction = detail.substr(plus + 1);
+    if (!bar_slot(id) || (direction != "left" && direction != "right"))
+        return false;
+    const std::string root = config_root(home);
+    if (root.empty())
+        return false;
+    const std::string path = root + "/upquick/bar-order";
+    std::vector<std::string> order = read_order(read_file(path, 4096));
+    int index = -1;
+    for (std::size_t i = 0; i < order.size(); ++i) {
+        if (order[i] == id)
+            index = static_cast<int>(i);
+    }
+    if (index < 0)
+        return false;
+    if (direction == "left" && index > 0)
+        std::swap(order[static_cast<std::size_t>(index)], order[static_cast<std::size_t>(index - 1)]);
+    if (direction == "right" && index + 1 < static_cast<int>(order.size()))
+        std::swap(order[static_cast<std::size_t>(index)], order[static_cast<std::size_t>(index + 1)]);
+    std::string body;
+    for (const std::string &item : order)
+        body += item + "\n";
+    return write_file(path, body);
+}
+
+std::string resolve_desktop(const std::string &home, const std::string &data_dirs, const std::string &id)
+{
+    if (id.empty() || id.size() > 128 || id[0] == '-' || id.find("..") != std::string::npos)
+        return {};
+    for (unsigned char c : id) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.'
+            || c == '_' || c == '+' || c == '-';
+        if (!ok)
+            return {};
+    }
+    std::vector<std::string> dirs;
+    if (!home.empty())
+        dirs.push_back(home + "/.local/share/applications");
+    std::string listed = data_dirs.empty() ? std::string("/usr/local/share:/usr/share") : data_dirs;
+    std::string dir;
+    for (std::size_t i = 0; i <= listed.size(); ++i) {
+        if (i == listed.size() || listed[i] == ':') {
+            if (!dir.empty())
+                dirs.push_back(dir + "/applications");
+            dir.clear();
+        } else {
+            dir.push_back(listed[i]);
+        }
+    }
+    for (const std::string &folder : dirs) {
+        const std::string path = folder + "/" + id + ".desktop";
+        struct stat st;
+        if (stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode))
+            return path;
+    }
+    return {};
+}
+
+bool mode_ok(const std::string &mode)
+{
+    if (mode.empty() || mode.size() > 32)
+        return false;
+    for (unsigned char c : mode) {
+        if (!((c >= '0' && c <= '9') || c == 'x' || c == '.' || c == '+' || c == '-'))
+            return false;
+    }
+    return true;
+}
+
+std::vector<ScreenOutput> outputs_from_json(const std::string &text)
+{
+    std::vector<ScreenOutput> outputs;
+    JsonValue root;
+    if (!json_parse(text, &root))
+        return outputs;
+    const JsonValue *list = root.find("outputs");
+    if (list == nullptr || list->type != JsonValue::Type::Array)
+        return outputs;
+    for (const JsonValue &item : list->array) {
+        if (item.type != JsonValue::Type::Object)
+            continue;
+        ScreenOutput output;
+        if (const JsonValue *name = item.find("name")) {
+            if (name->type == JsonValue::Type::String)
+                output.name = name->text;
+        }
+        if (const JsonValue *primary = item.find("primary"))
+            output.primary = primary->as_bool(false);
+        if (const JsonValue *mode = item.find("mode")) {
+            if (mode->type == JsonValue::Type::String)
+                output.mode = mode->text;
+        }
+        if (const JsonValue *width = item.find("width"))
+            output.width = width->as_int(0);
+        if (const JsonValue *height = item.find("height"))
+            output.height = height->as_int(0);
+        if (const JsonValue *x = item.find("x"))
+            output.x = x->as_int(0);
+        if (const JsonValue *y = item.find("y"))
+            output.y = y->as_int(0);
+        if (output.mode.empty() && output.width > 0 && output.height > 0)
+            output.mode = std::to_string(output.width) + "x" + std::to_string(output.height);
+        if (!screen_name_ok(output.name) || !mode_ok(output.mode))
+            continue;
+        outputs.push_back(std::move(output));
+    }
+    return outputs;
+}
+
+std::string unescape_dbus(const std::string &text)
+{
+    std::string out;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '\\' && i + 1 < text.size()) {
+            const char next = text[i + 1];
+            if (next == '"' || next == '\\') {
+                out.push_back(next);
+                ++i;
+                continue;
+            }
+        }
+        out.push_back(text[i]);
+    }
+    return out;
+}
+
+std::vector<std::string> dbus_strings(const std::string &text)
+{
+    std::vector<std::string> values;
+    std::string line;
+    for (std::size_t i = 0; i <= text.size(); ++i) {
+        if (i != text.size() && text[i] != '\n') {
+            line.push_back(text[i]);
+            continue;
+        }
+        const auto marker = line.find("string \"");
+        if (marker != std::string::npos) {
+            std::string value;
+            bool closed = false;
+            for (std::size_t at = marker + 8; at < line.size(); ++at) {
+                if (line[at] == '\\' && at + 1 < line.size()) {
+                    value.push_back(line[at]);
+                    value.push_back(line[at + 1]);
+                    ++at;
+                    continue;
+                }
+                if (line[at] == '"') {
+                    closed = true;
+                    break;
+                }
+                value.push_back(line[at]);
+            }
+            if (closed)
+                values.push_back(unescape_dbus(value));
+        }
+        line.clear();
+    }
+    return values;
+}
+
+std::string json_string_field(const JsonValue &root, const char *key)
+{
+    const JsonValue *value = root.find(key);
+    if (value == nullptr || value->type != JsonValue::Type::String)
+        return {};
+    return value->text;
+}
+
+} // namespace
+
+bool request_action_ok(const std::string &action)
+{
+    if (action.empty() || action.size() > 64)
+        return false;
+    for (unsigned char c : action) {
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'))
+            return false;
+    }
+    return true;
+}
+
+bool request_detail_ok(const std::string &detail)
+{
+    if (detail.size() > 256)
+        return false;
+    if (detail.empty())
+        return true;
+    if (detail[0] == '-' || detail.find("..") != std::string::npos)
+        return false;
+    for (unsigned char c : detail) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' '
+            || c == '.' || c == '_' || c == '+' || c == '-';
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
+std::string power_state_json(const std::string &home)
+{
+    const PowerSettings settings = load_power(home);
+    JsonWriter writer;
+    writer.begin_object();
+    writer.key("profile");
+    writer.string(settings.profile);
+    writer.key("lid");
+    writer.string(settings.lid);
+    writer.end_object();
+    return writer.str();
+}
+
+std::string lock_state_json(const std::string &home)
+{
+    JsonWriter writer;
+    writer.begin_object();
+    writer.key("theme");
+    writer.string(lock_theme_name(home));
+    writer.end_object();
+    return writer.str();
+}
+
+std::string notifications_state_json(const std::string &home)
+{
+    JsonWriter writer;
+    writer.begin_object();
+    writer.key("items");
+    writer.begin_array();
+    const std::string path = state_up(home);
+    if (!path.empty()) {
+        const std::string text = read_file(path + "/notifications.jsonl", 1024 * 1024);
+        std::vector<JsonValue> rows;
+        std::string line;
+        for (std::size_t i = 0; i <= text.size(); ++i) {
+            if (i != text.size() && text[i] != '\n') {
+                line.push_back(text[i]);
+                continue;
+            }
+            if (!line.empty()) {
+                JsonValue row;
+                if (json_parse(line, &row) && row.type == JsonValue::Type::Object)
+                    rows.push_back(std::move(row));
+            }
+            line.clear();
+        }
+        const std::size_t begin = rows.size() > 40 ? rows.size() - 40 : 0;
+        for (std::size_t i = begin; i < rows.size(); ++i) {
+            writer.begin_object();
+            writer.key("app");
+            writer.string(json_string_field(rows[i], "app"));
+            writer.key("summary");
+            writer.string(json_string_field(rows[i], "summary"));
+            writer.key("body");
+            writer.string(json_string_field(rows[i], "body"));
+            writer.end_object();
+        }
+    }
+    writer.end_array();
+    writer.end_object();
+    return writer.str();
+}
+
+std::string ai_state_json(const std::string &home)
+{
+    JsonWriter writer;
+    writer.begin_object();
+    writer.key("rows");
+    writer.begin_array();
+    const std::string path = state_up(home);
+    if (!path.empty()) {
+        const long long now = static_cast<long long>(std::time(nullptr));
+        const long long window = 7LL * 24LL * 60LL * 60LL;
+        std::vector<std::pair<std::string, long long>> totals;
+        for (const LedgerEntry &entry : load_ledger(path + "/ai-usage.json")) {
+            if (entry.time < now - window)
+                continue;
+            bool found = false;
+            for (std::pair<std::string, long long> &row : totals) {
+                if (row.first == entry.provider) {
+                    row.second += entry.tokens;
+                    found = true;
+                }
+            }
+            if (!found)
+                totals.push_back({entry.provider, entry.tokens});
+        }
+        std::sort(totals.begin(), totals.end(),
+                  [](const std::pair<std::string, long long> &left, const std::pair<std::string, long long> &right) {
+                      return left.first < right.first;
+                  });
+        for (const std::pair<std::string, long long> &row : totals) {
+            writer.begin_object();
+            writer.key("provider");
+            writer.string(row.first);
+            writer.key("tokens");
+            writer.integer(row.second);
+            writer.end_object();
+        }
+    }
+    writer.end_array();
+    writer.end_object();
+    return writer.str();
+}
+
+bool parse_notify_block(const std::string &text, std::string *app, std::string *summary, std::string *body)
+{
+    if (text.find("member=Notify") == std::string::npos)
+        return false;
+    const std::vector<std::string> values = dbus_strings(text);
+    if (values.size() < 4)
+        return false;
+    if (app != nullptr)
+        *app = values[0];
+    if (summary != nullptr)
+        *summary = values[2];
+    if (body != nullptr)
+        *body = values[3];
+    return true;
+}
+
+bool append_notification(const std::string &home, const std::string &app, const std::string &summary,
+                         const std::string &body)
+{
+    const std::string folder = state_up(home);
+    if (folder.empty())
+        return false;
+    const std::string path = folder + "/notifications.jsonl";
+    const long long now = static_cast<long long>(std::time(nullptr));
+    const std::string existing = read_file(path, 1024 * 1024);
+    std::string last;
+    std::string line;
+    for (std::size_t i = 0; i <= existing.size(); ++i) {
+        if (i != existing.size() && existing[i] != '\n') {
+            line.push_back(existing[i]);
+            continue;
+        }
+        if (!line.empty())
+            last = line;
+        line.clear();
+    }
+    JsonValue previous;
+    if (json_parse(last, &previous) && previous.type == JsonValue::Type::Object) {
+        const long long then = previous.find("time") == nullptr ? 0 : previous.find("time")->as_int(0);
+        if (json_string_field(previous, "summary") == summary && json_string_field(previous, "body") == body
+            && now - then < 2)
+            return true;
+    }
+    JsonWriter writer;
+    writer.begin_object();
+    writer.key("time");
+    writer.integer(now);
+    writer.key("app");
+    writer.string(app.empty() ? "Up" : app);
+    writer.key("summary");
+    writer.string(summary);
+    writer.key("body");
+    writer.string(body);
+    writer.end_object();
+    const std::string row = writer.str() + "\n";
+    if (!existing.empty())
+        return write_file(path, existing + row);
+    return write_file(path, row);
+}
+
+ShellRequest shell_request(const std::string &action, const std::string &detail, const std::string &home,
+                           const std::string &up_root, const std::string &data_dirs)
+{
+    if (!request_action_ok(action) || !request_detail_ok(detail))
+        return unknown_request();
+    const std::string root = root_of(up_root);
+    if (action == "launch-app") {
+        const std::string path = resolve_desktop(home, data_dirs, detail);
+        if (path.empty())
+            return unbound_request();
+        return spawn_request({"dex", path});
+    }
+    if (action == "screenshot")
+        return spawn_request({script_path(root, "screenshot.sh")});
+    if (action == "screen-record")
+        return spawn_request({"up-screen-record"});
+    if (action == "color-picker")
+        return spawn_request({"gpick"});
+    if (action == "help")
+        return spawn_request({"up-help"});
+    if (action == "quick-start")
+        return spawn_request({"alacritty", "-e", script_path(root, "quickstart.sh")});
+    if (action == "set-theme") {
+        if (!slug_ok(detail))
+            return unbound_request();
+        return spawn_request({script_path(root, "switch-theme.sh"), "--theme", detail});
+    }
+    if (action == "set-font") {
+        if (!font_choice(detail))
+            return unbound_request();
+        return spawn_request({script_path(root, "font-chooser.sh"), "--font", detail});
+    }
+    if (action == "select-wallpaper")
+        return spawn_request({"up-select-desktop-image"});
+    if (action == "random-wallpaper")
+        return spawn_request({"up-random-desktop-image"});
+    if (action == "audio")
+        return spawn_request({"pavucontrol"});
+    if (action == "wifi")
+        return spawn_request({"nm-connection-editor"});
+    if (action == "bluetooth")
+        return spawn_request({"blueman-manager"});
+    if (action == "night-light")
+        return spawn_request({"up-night-light"});
+    if (action == "display-scale")
+        return spawn_request({"up-display-scale"});
+    if (action == "idle-lock")
+        return spawn_request({"up-idle-lock"});
+    if (action == "ready-sound")
+        return spawn_request({"up-ready-sound"});
+    if (action == "login-screen")
+        return spawn_request({"lightdm-gtk-greeter-settings"});
+    if (action == "agent")
+        return spawn_request({"up-default-agent-pick"});
+    if (action == "crash-capture")
+        return spawn_request({"alacritty", "-e", "up-toggle-crash-capture"});
+    if (action == "install-vscode")
+        return spawn_request({"alacritty", "-e", "up-install-vscode"});
+    if (action == "install-cline")
+        return spawn_request({"alacritty", "-e", "up-install-vscode", "--with-cline"});
+    if (action == "install-ghcup")
+        return spawn_request({"alacritty", "-e", "up-install-ghcup"});
+    if (action == "install-hls")
+        return spawn_request({"alacritty", "-e", "up-install-ghcup", "--with-hls"});
+    if (action == "pkg-install" || action == "pkg-aur" || action == "pkg-remove") {
+        const char *command = action == "pkg-aur" ? "up-pkg-aur-install" : action == "pkg-remove" ? "up-pkg-remove"
+                                                                                                  : "up-pkg-install";
+        std::vector<std::string> argv = {"alacritty", "-e", command};
+        if (!detail.empty())
+            argv.push_back(detail);
+        return spawn_request(std::move(argv));
+    }
+    if (action == "reload-i3")
+        return spawn_request({"i3-msg", "reload"});
+    if (action == "restart-i3")
+        return spawn_request({"i3-msg", "restart"});
+    if (action == "layout-toggle")
+        return spawn_request({"up-layout-toggle"});
+    if (action == "logout")
+        return spawn_request({"i3-msg", "exit"});
+    if (action == "suspend")
+        return spawn_request({"systemctl", "suspend", "--no-ask-password"});
+    if (action == "hibernate")
+        return spawn_request({"systemctl", "hibernate", "--no-ask-password"});
+    if (action == "reboot")
+        return spawn_request({"systemctl", "reboot", "--no-ask-password"});
+    if (action == "poweroff")
+        return spawn_request({"systemctl", "poweroff", "--no-ask-password"});
+    if (action == "update")
+        return spawn_request({"alacritty", "-e", "sudo", "-E", "up-update"});
+    if (action == "add-user")
+        return spawn_request({"alacritty", "-e", "sudo", "up-add-user"});
+    if (action == "set-power-profile") {
+        if (!one_of(detail, "performance", "balanced", "power-saver"))
+            return unbound_request();
+        PowerSettings settings = load_power(home);
+        settings.profile = detail;
+        if (!save_power(home, settings))
+            return unbound_request();
+        return spawn_request({"powerprofilesctl", "set", detail});
+    }
+    if (action == "set-lid") {
+        if (!one_of(detail, "suspend", "lock", "ignore"))
+            return unbound_request();
+        const std::string folder = config_up(home);
+        if (folder.empty())
+            return unbound_request();
+        PowerSettings settings = load_power(home);
+        settings.lid = detail;
+        if (!save_power(home, settings))
+            return unbound_request();
+        const std::string dropin = "[Login]\nHandleLidSwitch=" + detail + "\n";
+        if (!write_file(folder + "/power-lid.conf", dropin))
+            return unbound_request();
+        return internal_request(action, detail);
+    }
+    if (action == "set-lock-theme") {
+        if (detail != "ink" && detail != "paper" && detail != "pine" && detail != "night" && detail != "clock")
+            return unbound_request();
+        const std::string folder = config_up(home);
+        if (folder.empty() || !write_file(folder + "/lock-theme", detail + "\n"))
+            return unbound_request();
+        return internal_request(action, detail);
+    }
+    if (action == "lock-now")
+        return spawn_request({"i3lock", "-c", lock_color(lock_theme_name(home))});
+    if (action == "ai-log") {
+        const auto plus = detail.rfind('+');
+        if (plus == std::string::npos || plus == 0)
+            return unbound_request();
+        const std::string provider = detail.substr(0, plus);
+        int tokens = 0;
+        if (!provider_ok(provider) || !parse_count(detail.substr(plus + 1), &tokens))
+            return unbound_request();
+        const std::string folder = state_up(home);
+        if (folder.empty())
+            return unbound_request();
+        const std::string path = folder + "/ai-usage.json";
+        std::vector<LedgerEntry> entries = load_ledger(path);
+        if (entries.size() >= 400)
+            entries.erase(entries.begin(), entries.begin() + static_cast<std::ptrdiff_t>(entries.size() - 399));
+        LedgerEntry entry;
+        entry.time = static_cast<long long>(std::time(nullptr));
+        entry.provider = provider;
+        entry.tokens = tokens;
+        entries.push_back(entry);
+        if (!save_ledger(path, entries))
+            return unbound_request();
+        return internal_request(action, detail);
+    }
+    if (action == "monitor-primary") {
+        if (!screen_name_ok(detail))
+            return unbound_request();
+        return spawn_request({"xrandr", "--output", detail, "--primary"});
+    }
+    if (action == "monitor-save") {
+        const std::vector<ScreenOutput> outputs = parse_screens(capture_stdout({"xrandr", "--query"}));
+        if (outputs.empty())
+            return unbound_request();
+        const std::string folder = config_up(home);
+        if (folder.empty() || !write_file(folder + "/monitors/current.json", screens_json(outputs) + "\n"))
+            return unbound_request();
+        return internal_request(action, detail);
+    }
+    if (action == "monitor-apply") {
+        const std::string folder = config_up(home);
+        if (folder.empty())
+            return unbound_request();
+        const std::vector<std::string> argv = xrandr_apply_argv(
+            outputs_from_json(read_file(folder + "/monitors/current.json", 65536)));
+        if (argv.empty())
+            return unbound_request();
+        return spawn_request(argv);
+    }
+    if (action == "open-plugin") {
+        if (detail != "menu" && !tool_page_name(detail))
+            return unbound_request();
+        return internal_request(action, detail);
+    }
+    if (action == "menu-close")
+        return internal_request(action, detail);
+    if (action == "pick-choose") {
+        if (detail.empty())
+            return unbound_request();
+        return internal_request(action, detail);
+    }
+    if (action == "bar-move") {
+        if (!move_bar(home, detail))
+            return unbound_request();
+        return internal_request(action, detail);
+    }
+    return unknown_request();
+}

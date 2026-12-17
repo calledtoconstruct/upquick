@@ -19,11 +19,13 @@
 class QTimer;
 class QObject;
 class QEvent;
+class QProcess;
 class UpQuickBar;
 class PulseVolume;
 class JsRealm;
 class CardPointerFilter;
 class WeatherClient;
+class MenuWindow;
 
 class DockController : public QAbstractNativeEventFilter, public BarActions, public PopupHost {
     friend class CardPointerFilter;
@@ -49,6 +51,7 @@ public:
     void popup_settled(int content_width, int content_height) override;
     bool slot_loaded(const std::string &id) override;
     void activate_slot(const std::string &slot) override;
+    void open_page(const std::string &page);
 
 private:
     void apply();
@@ -79,6 +82,16 @@ private:
     void start_timers();
     void stop_timers();
     void sync_place();
+    void refresh_menu_cache();
+    void poll_signals();
+    void show_menu_realm(const std::string &slot);
+    void close_menu();
+    void on_menu_key(const std::string &key);
+    void on_menu_pointer(const char *type, double x, double y);
+    void on_shell_request(const std::string &action, const std::string &detail);
+    void finish_shell_request(const std::string &action, const std::string &detail);
+    void ensure_notify();
+    void read_notify();
 
     UpQuickBar *bar_ = nullptr;
     UpQuickSurface *surface_ = nullptr;
@@ -150,4 +163,16 @@ private:
     std::vector<std::unique_ptr<JsRealm>> realms_;
     QObject *posts_ = nullptr;
     CardPointerFilter *pointer_ = nullptr;
+    std::unique_ptr<MenuWindow> menu_;
+    std::string menu_slot_;
+    std::string menu_page_ = "main";
+    std::string apps_cache_ = "{\"apps\":[]}";
+    std::string themes_cache_ = "{\"themes\":[]}";
+    std::string keys_cache_ = "{\"keys\":[]}";
+    std::string screens_cache_ = "{\"outputs\":[]}";
+    std::string pick_title_;
+    std::vector<std::string> pick_rows_;
+    bool pick_waiting_ = false;
+    QProcess *notify_ = nullptr;
+    std::string notify_buf_;
 };

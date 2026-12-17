@@ -8,9 +8,14 @@
 #include "data/pulse.h"
 #include "data/weather_client.h"
 #include "js/runtime.h"
+#include "data/requests.h"
 #include "loader/loader.h"
 #include "loader/png.h"
+#include "menu/catalog.h"
+#include "menu/window.h"
 #include "x11/outputs.h"
+
+#include <QProcess>
 
 #include <QtGui/qguiapplication_platform.h>
 #include <QApplication>
@@ -292,6 +297,11 @@ DockController::DockController(UpQuickBar *bar)
 
 DockController::~DockController()
 {
+    close_menu();
+    if (notify_ != nullptr) {
+        notify_->kill();
+        notify_ = nullptr;
+    }
     ++epoch_;
     delete weather_client_;
     weather_client_ = nullptr;
@@ -363,6 +373,7 @@ bool DockController::start(std::chrono::steady_clock::time_point process_start)
     start_timers();
     if (weather_fetch_)
         post([this]() { kick_weather(); });
+    ensure_notify();
     return true;
 }
 
@@ -516,6 +527,7 @@ void DockController::note_i3()
 
 void DockController::poll_inputs()
 {
+    poll_signals();
     if (pulse_ != nullptr) {
         pulse_->iterate();
         if (pulse_->generation() != pulse_generation_) {
@@ -580,6 +592,10 @@ void DockController::start_timers()
 
 void DockController::run_command(const std::string &id)
 {
+    if (id == "system-menu" && !actions_.uses_replacement("system-menu")) {
+        open_page("main");
+        return;
+    }
     // The storage item is one window. Focus it when it is already open.
     if (id == "disk-usage" && !actions_.uses_replacement("disk-usage")) {
         xcb_connection_t *connection = nullptr;
@@ -815,6 +831,39 @@ std::string DockController::snapshot_json(const std::string &name) const
         return weather_json(weather_);
     if (name == "zones")
         return zones_json(zones_);
+    if (name == "apps")
+        return apps_cache_.empty() ? std::string("{\"apps\":[]}") : apps_cache_;
+    if (name == "themes")
+        return themes_cache_.empty() ? std::string("{\"themes\":[]}") : themes_cache_;
+    if (name == "fonts")
+        return fonts_json();
+    if (name == "keys")
+        return keys_cache_.empty() ? std::string("{\"keys\":[]}") : keys_cache_;
+    if (name == "menu-page")
+        return menu_page_json(menu_page_);
+    if (name == "power")
+        return power_state_json(passwd_home());
+    if (name == "lock")
+        return lock_state_json(passwd_home());
+    if (name == "screens")
+        return screens_cache_.empty() ? std::string("{\"outputs\":[]}") : screens_cache_;
+    if (name == "notifications")
+        return notifications_state_json(passwd_home());
+    if (name == "ai")
+        return ai_state_json(passwd_home());
+    if (name == "bar-order") {
+        JsonWriter writer;
+        writer.begin_object();
+        writer.key("order");
+        writer.begin_array();
+        for (const std::string &id : load_plugin_order())
+            writer.string(id);
+        writer.end_array();
+        writer.end_object();
+        return writer.str();
+    }
+    if (name == "pick")
+        return pick_json(pick_title_, pick_rows_);
     return {};
 }
 
@@ -995,8 +1044,48 @@ void DockController::load_realms()
         realm->bind_actions(&actions_, env.home);
         realm->bind_internal([this](const std::string &id) { run_internal(id); });
         realm->bind_snapshot([this](const std::string &name) { return snapshot_json(name); });
+        realm->bind_request([this](const std::string &action, const std::string &detail) {
+            on_shell_request(action, detail);
+        });
         realm->bind_grant([this, slot](double width, double height, bool live) {
             JsGrant grant;
+            const bool menu_surface = slot == "menu" || tool_page_name(slot);
+            if (menu_surface && !live) {
+                int granted_w = static_cast<int>(width);
+                int granted_h = static_cast<int>(height);
+                bool clamped = false;
+                if (granted_w < 48) {
+                    granted_w = 48;
+                    clamped = true;
+                }
+                if (granted_h < 48) {
+                    granted_h = 48;
+                    clamped = true;
+                }
+                if (granted_w > 480) {
+                    granted_w = 480;
+                    clamped = true;
+                }
+                if (granted_h > 320) {
+                    granted_h = 320;
+                    clamped = true;
+                }
+                grant.width = granted_w;
+                grant.height = granted_h;
+                grant.clamped = clamped;
+                grant.scale = 1;
+                return grant;
+            }
+            if (menu_surface && live) {
+                if (menu_ == nullptr || menu_slot_ != slot || !menu_->mapped()) {
+                    grant.closed = true;
+                    return grant;
+                }
+                grant.width = menu_->width();
+                grant.height = menu_->height();
+                grant.scale = 1;
+                return grant;
+            }
             if (!live) {
                 const ContentGrant content = clamp_content(width, height, width_, height_);
                 if (content.range_error)
@@ -1027,6 +1116,11 @@ void DockController::load_realms()
             return grant;
         });
         realm->bind_close([this, slot]() {
+            if (menu_slot_ == slot) {
+                if (bar_ != nullptr)
+                    QTimer::singleShot(0, static_cast<QObject *>(bar_), [this]() { close_menu(); });
+                return;
+            }
             if (open_slot_ == slot)
                 close_popup();
         });
@@ -1046,6 +1140,10 @@ void DockController::load_realms()
                 *px = theme_.font_size > 0 ? theme_.font_size : kThemeFontPx;
         });
         realm->bind_frame([this, slot](QImage image, bool replace, bool urgent) {
+            if (menu_slot_ == slot && menu_ != nullptr) {
+                menu_->set_frame(std::move(image), replace, urgent);
+                return;
+            }
             if (surface_ == nullptr || open_slot_ != slot)
                 return;
             surface_->set_cached_frame(std::move(image), replace, urgent);

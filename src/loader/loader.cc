@@ -133,13 +133,16 @@ bool listed(const std::vector<std::string> &ids, const std::string &id)
 
 bool default_first_party(const std::string &id)
 {
-    return id == "calendar" || id == "volume" || id == "weather" || id == "world-clock" || id == "battery";
+    return id == "calendar" || id == "volume" || id == "weather" || id == "world-clock" || id == "battery"
+        || id == "menu" || id == "power" || id == "lock" || id == "monitors" || id == "notifications"
+        || id == "ai-usage" || id == "bar-order";
 }
 
 bool slot_ok(const std::string &slot)
 {
     return slot == "date" || slot == "volume" || slot == "weather" || slot == "world-clock"
-        || slot == "battery";
+        || slot == "battery" || slot == "menu" || slot == "power" || slot == "lock" || slot == "monitors"
+        || slot == "notifications" || slot == "ai-usage" || slot == "bar-order";
 }
 
 bool forbidden_entry_name(const std::string &name)

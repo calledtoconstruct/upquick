@@ -8,4 +8,7 @@ LIBS += -lqjs
 QMAKE_CXXFLAGS += -Wall -Wextra
 SOURCES = js_test.cc \
     ../../src/js/runtime.cc \
-    ../../src/data/actions.cc
+    ../../src/data/actions.cc \
+    ../../src/data/requests.cc \
+    ../../src/data/json.cc \
+    ../../src/menu/catalog.cc

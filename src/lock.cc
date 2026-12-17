@@ -76,3 +76,95 @@ bool ProcessLock::acquire()
     fd_ = fd;
     return true;
 }
+
+bool ProcessLock::acquire_immediate(bool *busy)
+{
+    if (busy != nullptr)
+        *busy = false;
+    const char *runtime = getenv("XDG_RUNTIME_DIR");
+    const std::string path = upquick_lock_path(
+        runtime, runtime_is_directory(runtime), static_cast<unsigned>(getuid()));
+    const int fd = open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0)
+        return false;
+    if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
+        fd_ = fd;
+        return true;
+    }
+    const bool held = errno == EWOULDBLOCK || errno == EAGAIN;
+    close(fd);
+    if (busy != nullptr)
+        *busy = held;
+    return false;
+}
+
+std::string upquick_runtime_path(const char *suffix)
+{
+    const char *runtime = getenv("XDG_RUNTIME_DIR");
+    const std::string name = "upquick-" + std::to_string(static_cast<unsigned>(getuid())) + "."
+        + (suffix == nullptr ? std::string("signal") : std::string(suffix));
+    if (runtime_is_directory(runtime)) {
+        std::string dir(runtime);
+        while (dir.size() > 1 && dir.back() == '/')
+            dir.pop_back();
+        return dir + "/" + name;
+    }
+    return "/tmp/" + name;
+}
+
+bool upquick_write_runtime(const char *suffix, const std::string &body)
+{
+    if (body.size() > 65536)
+        return false;
+    const std::string path = upquick_runtime_path(suffix);
+    const int fd = open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0)
+        return false;
+    std::size_t wrote = 0;
+    while (wrote < body.size()) {
+        const ssize_t n = write(fd, body.data() + wrote, body.size() - wrote);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            close(fd);
+            return false;
+        }
+        wrote += static_cast<std::size_t>(n);
+    }
+    close(fd);
+    return true;
+}
+
+bool upquick_take_runtime(const char *suffix, std::string *body)
+{
+    if (body != nullptr)
+        body->clear();
+    const std::string path = upquick_runtime_path(suffix);
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0)
+        return false;
+    std::string text;
+    char buf[4096];
+    for (;;) {
+        const ssize_t n = read(fd, buf, sizeof buf);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            close(fd);
+            unlink(path.c_str());
+            return false;
+        }
+        if (n == 0)
+            break;
+        text.append(buf, static_cast<std::size_t>(n));
+        if (text.size() > 65536) {
+            text.resize(65536);
+            break;
+        }
+    }
+    close(fd);
+    unlink(path.c_str());
+    if (body != nullptr)
+        *body = std::move(text);
+    return true;
+}

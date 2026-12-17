@@ -1,0 +1,5 @@
+{
+  "id": "notifications",
+  "slot": "notifications",
+  "entry": "main.js"
+}

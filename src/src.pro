@@ -30,6 +30,10 @@ SOURCES = \
     data/zones.cc \
     data/weather_client.cc \
     data/actions.cc \
+    data/requests.cc \
+    menu/catalog.cc \
+    menu/window.cc \
+    menu/host.cc \
     x11/atoms.cc \
     x11/outputs.cc \
     animate/geom.cc \
@@ -62,6 +66,9 @@ HEADERS = \
     data/zones.h \
     data/weather_client.h \
     data/actions.h \
+    data/requests.h \
+    menu/catalog.h \
+    menu/window.h \
     x11/atoms.h \
     x11/outputs.h \
     animate/ease.h \
@@ -83,4 +90,18 @@ weather.files = $$PWD/../plugins/weather/main.js $$PWD/../plugins/weather/upquic
 weather.path = /usr/local/share/upquick/plugins/weather
 worldclock.files = $$PWD/../plugins/world-clock/main.js $$PWD/../plugins/world-clock/upquick.json
 worldclock.path = /usr/local/share/upquick/plugins/world-clock
-INSTALLS += target battery calendar volume weather worldclock
+menu.files = $$PWD/../plugins/menu/main.js $$PWD/../plugins/menu/upquick.json
+menu.path = /usr/local/share/upquick/plugins/menu
+power.files = $$PWD/../plugins/power/main.js $$PWD/../plugins/power/upquick.json
+power.path = /usr/local/share/upquick/plugins/power
+lock.files = $$PWD/../plugins/lock/main.js $$PWD/../plugins/lock/upquick.json
+lock.path = /usr/local/share/upquick/plugins/lock
+monitors.files = $$PWD/../plugins/monitors/main.js $$PWD/../plugins/monitors/upquick.json
+monitors.path = /usr/local/share/upquick/plugins/monitors
+notifications.files = $$PWD/../plugins/notifications/main.js $$PWD/../plugins/notifications/upquick.json
+notifications.path = /usr/local/share/upquick/plugins/notifications
+aiusage.files = $$PWD/../plugins/ai-usage/main.js $$PWD/../plugins/ai-usage/upquick.json
+aiusage.path = /usr/local/share/upquick/plugins/ai-usage
+barorder.files = $$PWD/../plugins/bar-order/main.js $$PWD/../plugins/bar-order/upquick.json
+barorder.path = /usr/local/share/upquick/plugins/bar-order
+INSTALLS += target battery calendar volume weather worldclock menu power lock monitors notifications aiusage barorder

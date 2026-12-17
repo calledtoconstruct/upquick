@@ -1,5 +1,6 @@
 #include "data/actions.h"
 #include "js/runtime.h"
+#include "menu/catalog.h"
 
 #include <quickjs.h>
 
@@ -489,6 +490,176 @@ void check_world_clock_card()
     expect(realm.alive(), "world clock stays loaded", __LINE__);
 }
 
+void check_desktop_entries()
+{
+    std::string name;
+    expect(!desktop_entry_name("[Desktop Entry]\nName=Hidden\nHidden=true\n", "i3", &name), "Hidden is skipped",
+           __LINE__);
+    expect(name.empty(), "Hidden leaves the name empty", __LINE__);
+    expect(!desktop_entry_name("[Desktop Entry]\nName=Quiet\nNoDisplay=true\n", "i3", &name), "NoDisplay is skipped",
+           __LINE__);
+    expect(desktop_entry_name("[Desktop Entry]\nType=Application\nName=Shown\n", "i3", &name) && name == "Shown",
+           "a visible application is kept", __LINE__);
+    expect(!desktop_entry_name("[Desktop Entry]\nType=Application\nName=Gnome\nOnlyShowIn=GNOME;\n", "i3", &name),
+           "OnlyShowIn skips another desktop", __LINE__);
+    expect(!desktop_entry_name("[Desktop Entry]\nType=Application\nName=Away\nNotShowIn=i3;\n", "i3", &name),
+           "NotShowIn skips this desktop", __LINE__);
+    expect(!desktop_entry_name("[Desktop Entry]\nType=Application\nName=Missing\nTryExec=/no/such/upquick-bin\n", "i3",
+                               &name),
+           "a missing TryExec is skipped", __LINE__);
+}
+
+void check_shell_request()
+{
+    ActionRunner actions;
+    actions.hook = ignore_spawn;
+    JsRealm realm("menu", "menu");
+    realm.bind_actions(&actions, "/tmp");
+    const char *source = R"JS(
+var name = "";
+function bad() {
+  try { shell.request("screenshot", "a/b"); name = "called"; }
+  catch (e) { name = e && e.name ? e.name : "other"; }
+}
+function unknown() {
+  try { shell.request("not-a-command"); name = "called"; }
+  catch (e) { name = e && e.name ? e.name : "other"; }
+}
+function missing() {
+  try { shell.request("launch-app", "upquick-no-such-desktop-entry"); name = "called"; }
+  catch (e) { name = e && e.name ? e.name : "other"; }
+}
+function shot() {
+  try { var r = shell.request("screenshot"); name = r && r.ok ? "ok" : "fail"; }
+  catch (e) { name = e && e.name ? e.name : "other"; }
+}
+function theme() {
+  try { var r = shell.request("set-theme", "everforest"); name = r && r.ok ? "ok" : "fail"; }
+  catch (e) { name = e && e.name ? e.name : "other"; }
+}
+function open() {
+  try { var r = shell.request("open-plugin", "power"); name = r && r.ok ? "ok" : "fail"; }
+  catch (e) { name = e && e.name ? e.name : "other"; }
+}
+function recover() {
+  var last = "";
+  try { shell.request("launch-app", "upquick-no-such-desktop-entry"); last = "ran"; }
+  catch (e) { last = e && e.name ? e.name : "other"; }
+  try { var r = shell.request("screenshot"); last = last + (r && r.ok ? "ok" : "fail"); }
+  catch (e) { last = last + (e && e.name ? e.name : "x"); }
+  name = last;
+}
+)JS";
+    expect(realm.start(source, "main.js", {}) == JsStart::Ready, "request script loads", __LINE__);
+    expect(realm.call_hook("bad"), "bad detail hook", __LINE__);
+    expect_str(realm.global_string("name"), "CommandArgs", "bad detail is CommandArgs", __LINE__);
+    expect(actions.recorded.empty() && actions.posix_spawns == 0, "bad detail does not spawn", __LINE__);
+    expect(realm.call_hook("unknown"), "unknown request hook", __LINE__);
+    expect_str(realm.global_string("name"), "UnknownCommand", "unknown action is UnknownCommand", __LINE__);
+    expect(actions.recorded.empty(), "unknown action does not spawn", __LINE__);
+    expect(realm.call_hook("missing"), "missing app hook", __LINE__);
+    expect_str(realm.global_string("name"), "CommandUnbound", "missing desktop file is CommandUnbound", __LINE__);
+    expect(actions.recorded.empty() && actions.posix_spawns == 0, "missing app does not spawn", __LINE__);
+    expect(realm.call_hook("recover"), "recover hook", __LINE__);
+    expect_str(realm.global_string("name"), "CommandUnboundok", "an unbound request does not consume the rate",
+               __LINE__);
+    expect(actions.recorded.size() == 1 && actions.posix_spawns == 0, "recover records one argv", __LINE__);
+    if (!actions.recorded.empty() && !actions.recorded[0].empty()) {
+        expect(actions.recorded[0][0] == "/usr/local/share/up/configs/scripts/screenshot.sh",
+               "screenshot argv is the script", __LINE__);
+    } else {
+        fail(__LINE__, "screenshot argv missing");
+    }
+    expect(realm.call_hook("theme"), "theme hook", __LINE__);
+    expect(actions.recorded.size() == 2, "set-theme records an argv", __LINE__);
+    if (actions.recorded.size() >= 2 && actions.recorded[1].size() >= 3) {
+        expect(actions.recorded[1][1] == "--theme" && actions.recorded[1][2] == "everforest",
+               "set-theme argv is the theme slug", __LINE__);
+    } else {
+        fail(__LINE__, "set-theme argv missing");
+    }
+    expect(realm.call_hook("open"), "open plugin hook", __LINE__);
+    expect(actions.posix_spawns == 0, "open-plugin does not spawn", __LINE__);
+    if (actions.recorded.size() >= 3 && actions.recorded[2].size() >= 3) {
+        expect(actions.recorded[2][0] == "internal" && actions.recorded[2][1] == "open-plugin"
+                   && actions.recorded[2][2] == "power",
+               "open-plugin is an internal request", __LINE__);
+    } else {
+        fail(__LINE__, "open-plugin argv missing");
+    }
+
+    ActionRunner paced;
+    paced.hook = ignore_spawn;
+    JsRealm pair("menu", "menu");
+    pair.bind_actions(&paced, "/tmp");
+    const char *twice = R"JS(
+var name = "";
+function two() {
+  try { shell.request("screenshot"); name = name + "a"; }
+  catch (e) { name = name + (e && e.name ? e.name : "x"); }
+  try { shell.request("screenshot"); name = name + "b"; }
+  catch (e) { name = name + (e && e.name ? e.name : "y"); }
+}
+)JS";
+    expect(pair.start(twice, "main.js", {}) == JsStart::Ready, "pair script loads", __LINE__);
+    expect(pair.call_hook("two"), "pair hook", __LINE__);
+    expect_str(pair.global_string("name"), "aCommandRate", "a second request in one hook is CommandRate", __LINE__);
+    expect(paced.recorded.size() == 1 && paced.posix_spawns == 0, "one hook stores one request", __LINE__);
+}
+
+std::string menu_plugin()
+{
+    const std::string direct = read_text("plugins/menu/main.js");
+    if (!direct.empty())
+        return direct;
+    return read_text("../../plugins/menu/main.js");
+}
+
+void check_menu_plugin()
+{
+    const std::string source = menu_plugin();
+    expect(!source.empty(), "menu plugin source is readable", __LINE__);
+    if (source.empty())
+        return;
+    JsRealm realm("menu", "menu");
+    realm.bind_actions(nullptr, "/tmp");
+    realm.bind_snapshot([](const std::string &name) {
+        if (name == "menu-page")
+            return std::string("{\"page\":\"main\"}");
+        if (name == "apps")
+            return std::string("{\"apps\":[]}");
+        if (name == "themes")
+            return std::string("{\"themes\":[]}");
+        if (name == "fonts")
+            return std::string("{\"fonts\":[]}");
+        if (name == "keys")
+            return std::string("{\"keys\":[]}");
+        if (name == "pick")
+            return std::string("{\"title\":\"\",\"rows\":[]}");
+        return std::string();
+    });
+    realm.bind_grant([](double width, double height, bool) {
+        JsGrant grant;
+        grant.width = static_cast<int>(width);
+        grant.height = static_cast<int>(height);
+        return grant;
+    });
+    QImage frame;
+    realm.bind_frame([&frame](QImage image, bool replace, bool) {
+        if (replace)
+            frame = image;
+    });
+    expect(realm.start(source, "main.js", {}) == JsStart::Ready, "menu plugin loads", __LINE__);
+    const JsRealm::CardOpen card = realm.begin_card();
+    expect(!card.closed, "menu opens", __LINE__);
+    expect(card.width == 480 && card.height == 320, "menu is 480 by 320", __LINE__);
+    realm.note_opened();
+    realm.show_card();
+    realm.draw_card();
+    expect(frame.width() == 480 && frame.height() == 320, "menu frame is 480 by 320", __LINE__);
+    expect(realm.alive(), "menu stays loaded", __LINE__);
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -504,6 +675,9 @@ int main(int argc, char **argv)
     check_volume_card();
     check_circle_stroke();
     check_world_clock_card();
+    check_desktop_entries();
+    check_shell_request();
+    check_menu_plugin();
     if (g_failures != 0) {
         std::fprintf(stderr, "upquick: js_test %d failed\n", g_failures);
         return 1;
