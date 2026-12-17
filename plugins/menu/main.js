@@ -436,14 +436,42 @@ function onKey(event) {
   }
 }
 
+function hexColor(value, fallback) {
+  if (typeof value !== "string" || value.length !== 7 || value.charAt(0) !== "#")
+    return fallback;
+  var digits = "0123456789abcdefABCDEF";
+  var i;
+  for (i = 1; i < 7; i += 1) {
+    if (digits.indexOf(value.charAt(i)) < 0)
+      return fallback;
+  }
+  return value;
+}
+
+function palette() {
+  var colors = { background: "#1e1e2e", foreground: "#cdd6f4", accent: "#89b4fa" };
+  try {
+    var theme = shellApi && shellApi.data ? shellApi.data.get("theme") : null;
+    if (theme && theme.available !== false) {
+      colors.background = hexColor(theme.background, colors.background);
+      colors.foreground = hexColor(theme.foreground, colors.foreground);
+      colors.accent = hexColor(theme.accent, colors.accent);
+    }
+  } catch (error) {
+    void error;
+  }
+  return colors;
+}
+
 function paint(ctx) {
-  ctx.fillRect(0, 0, WIDTH, HEIGHT, "#1e1e2e");
+  var colors = palette();
+  ctx.fillRect(0, 0, WIDTH, HEIGHT, colors.background);
   var heading = pickTitle || titles[page] || "Go";
   if (query)
     heading = heading + "  " + query;
-  ctx.fillText(heading, 16, 18, { size: 14, color: "#89b4fa", align: "left", baseline: "middle" });
+  ctx.fillText(heading, 16, 18, { size: 14, color: colors.accent, align: "left", baseline: "middle" });
   if (!shown.length) {
-    ctx.fillText("Nothing matches", 16, HEADER + 18, { size: 13, color: "#6c7086", align: "left", baseline: "middle" });
+    ctx.fillText("Nothing matches", 16, HEADER + 18, { size: 13, color: colors.foreground, align: "left", baseline: "middle" });
     return;
   }
   var index = 0;
@@ -452,10 +480,10 @@ function paint(ctx) {
     var y = HEADER + index * ROW;
     var selected = scroll + index === cursor;
     if (selected)
-      ctx.fillRect(8, y + 2, WIDTH - 16, ROW - 4, "#313244");
+      ctx.fillRect(8, y + 2, WIDTH - 16, ROW - 4, colors.accent);
     ctx.fillText(row.label, 16, y + ROW / 2, {
       size: 13,
-      color: selected ? "#89b4fa" : "#cdd6f4",
+      color: selected ? colors.background : colors.foreground,
       align: "left",
       baseline: "middle"
     });

@@ -636,6 +636,11 @@ void check_menu_plugin()
             return std::string("{\"keys\":[]}");
         if (name == "pick")
             return std::string("{\"title\":\"\",\"rows\":[]}");
+        if (name == "theme")
+            return std::string("{\"source\":\"theme\",\"seq\":1,\"available\":true,\"background\":\"#112233\","
+                               "\"foreground\":\"#ccddee\",\"accent\":\"#89b4fa\",\"urgent\":\"#f38ba8\","
+                               "\"fontFamily\":\"DejaVu Sans Mono\",\"iconFontFamily\":\"Symbols Nerd Font\","
+                               "\"fontSize\":13}");
         return std::string();
     });
     realm.bind_grant([](double width, double height, bool) {
@@ -657,7 +662,15 @@ void check_menu_plugin()
     realm.show_card();
     realm.draw_card();
     expect(frame.width() == 480 && frame.height() == 320, "menu frame is 480 by 320", __LINE__);
+    const QColor background = frame.pixelColor(0, 0);
+    expect(background.red() == 0x11 && background.green() == 0x22 && background.blue() == 0x33,
+           "menu background follows the theme", __LINE__);
+    realm.key_card("z");
+    realm.draw_card();
     expect(realm.alive(), "menu stays loaded", __LINE__);
+    realm.key_card("Escape");
+    realm.draw_card();
+    expect(realm.alive(), "escape keeps the menu loaded", __LINE__);
 }
 
 } // namespace

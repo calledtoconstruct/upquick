@@ -20,6 +20,59 @@ std::string home_prefix(const std::string &home)
     return prefix;
 }
 
+bool path_has_dir(const std::string &path, const std::string &dir)
+{
+    std::string item;
+    for (std::size_t i = 0; i <= path.size(); ++i) {
+        if (i == path.size() || path[i] == ':') {
+            if (item == dir)
+                return true;
+            item.clear();
+        } else {
+            item.push_back(path[i]);
+        }
+    }
+    return false;
+}
+
+// The session exports UP_ROOT and puts its bin on PATH. A bar started without
+// that environment would spawn menu actions that exit immediately.
+std::vector<std::string> command_environment()
+{
+    std::vector<std::string> env;
+    std::string path;
+    std::string root;
+    bool have_path = false;
+    bool have_root = false;
+    if (environ != nullptr) {
+        for (char **item = environ; *item != nullptr; ++item) {
+            const std::string row(*item);
+            if (row.compare(0, 5, "PATH=") == 0) {
+                have_path = true;
+                path = row.substr(5);
+            } else if (row.compare(0, 8, "UP_ROOT=") == 0) {
+                have_root = true;
+                root = row.substr(8);
+            }
+            env.push_back(row);
+        }
+    }
+    if (!have_root || root.empty()) {
+        root = "/usr/local/share/up";
+        env.push_back("UP_ROOT=" + root);
+    }
+    const std::string bin = root + "/bin";
+    if (!have_path) {
+        env.push_back("PATH=" + bin + ":/usr/local/bin:/usr/bin:/bin");
+    } else if (!path_has_dir(path, bin)) {
+        for (std::string &row : env) {
+            if (row.compare(0, 5, "PATH=") == 0)
+                row = "PATH=" + bin + ":" + path;
+        }
+    }
+    return env;
+}
+
 bool spawn_no_shell(const std::vector<std::string> &argv, int *child_pid)
 {
     if (argv.empty() || argv_uses_shell(argv))
@@ -29,6 +82,12 @@ bool spawn_no_shell(const std::vector<std::string> &argv, int *child_pid)
     for (const std::string &arg : argv)
         ptrs.push_back(const_cast<char *>(arg.c_str()));
     ptrs.push_back(nullptr);
+    const std::vector<std::string> env_store = command_environment();
+    std::vector<char *> envp;
+    envp.reserve(env_store.size() + 1);
+    for (const std::string &row : env_store)
+        envp.push_back(const_cast<char *>(row.c_str()));
+    envp.push_back(nullptr);
 
     posix_spawnattr_t attr;
     if (posix_spawnattr_init(&attr) != 0)
@@ -43,7 +102,7 @@ bool spawn_no_shell(const std::vector<std::string> &argv, int *child_pid)
     }
     pid_t pid = 0;
     // PATH search for dex and alacritty. Not a shell, and there is no -c.
-    const int rc = posix_spawnp(&pid, argv[0].c_str(), &actions, &attr, ptrs.data(), environ);
+    const int rc = posix_spawnp(&pid, argv[0].c_str(), &actions, &attr, ptrs.data(), envp.data());
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attr);
     if (rc != 0)
@@ -95,11 +154,11 @@ std::vector<std::string> command_argv(const std::string &id, const std::string &
     if (id == "system-menu")
         return {"/usr/local/share/up/configs/scripts/system-menu.sh"};
     if (id == "system-monitor")
-        return {"dex", prefix + "/.local/share/applications/system-monitor.desktop"};
+        return {"dex", "--term", "alacritty", prefix + "/.local/share/applications/system-monitor.desktop"};
     if (id == "disk-usage")
         return {"alacritty", "--class", "up-disk", "-e", "ncdu", prefix};
     if (id == "wifi")
-        return {"dex", prefix + "/.local/share/applications/wifi-controls.desktop"};
+        return {"dex", "--term", "alacritty", prefix + "/.local/share/applications/wifi-controls.desktop"};
     return {};
 }
 

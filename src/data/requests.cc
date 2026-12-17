@@ -740,7 +740,7 @@ ShellRequest shell_request(const std::string &action, const std::string &detail,
         const std::string path = resolve_desktop(home, data_dirs, detail);
         if (path.empty())
             return unbound_request();
-        return spawn_request({"dex", path});
+        return spawn_request({"dex", "--term", "alacritty", path});
     }
     if (action == "screenshot")
         return spawn_request({script_path(root, "screenshot.sh")});

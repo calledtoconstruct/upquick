@@ -270,7 +270,7 @@ void check_commands()
     expect(menu == std::vector<std::string>{"/usr/local/share/up/configs/scripts/system-menu.sh"},
            "system-menu argv", __LINE__);
     expect(monitor
-               == std::vector<std::string>{"dex",
+               == std::vector<std::string>{"dex", "--term", "alacritty",
                                             "/home/user/.local/share/applications/system-monitor.desktop"},
            "system-monitor argv", __LINE__);
     expect(disk
@@ -283,7 +283,8 @@ void check_commands()
            __LINE__);
     expect(replaced.uses_replacement("disk-usage"), "replaced disk-usage is marked", __LINE__);
     expect(wifi
-               == std::vector<std::string>{"dex", "/home/user/.local/share/applications/wifi-controls.desktop"},
+               == std::vector<std::string>{"dex", "--term", "alacritty",
+                                            "/home/user/.local/share/applications/wifi-controls.desktop"},
            "wifi argv", __LINE__);
     expect(command_argv("volume-up", home).empty(), "volume-up is not a spawn", __LINE__);
     expect(command_argv("volume-set-40", home).empty(), "level id is not a spawn", __LINE__);

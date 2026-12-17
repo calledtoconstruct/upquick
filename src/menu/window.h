@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QAbstractNativeEventFilter>
+#include <QByteArray>
 #include <QImage>
 #include <QWidget>
 
@@ -12,10 +14,12 @@ class QMouseEvent;
 class QPaintEvent;
 class QShowEvent;
 
-// One override-redirect menu. The shell grabs the keyboard. Plugins paint the frame.
-class MenuWindow : public QWidget {
+// One override-redirect menu. The shell grabs the keyboard and reads key events
+// itself. Qt delivers a grab to the focused window, which is not this menu.
+class MenuWindow : public QWidget, public QAbstractNativeEventFilter {
 public:
     explicit MenuWindow(QWidget *parent = nullptr);
+    ~MenuWindow() override;
 
     void open_at(int origin_x, int origin_y, int area_w, int area_h, int width, int height);
     void close_menu();
@@ -23,6 +27,8 @@ public:
     void set_frame(QImage image, bool replace, bool urgent);
     void set_key_handler(std::function<void(const std::string &key)> fn);
     void set_pointer_handler(std::function<void(const char *type, double x, double y)> fn);
+
+    bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *result) override;
 
 protected:
     void showEvent(QShowEvent *event) override;
@@ -33,11 +39,16 @@ protected:
 
 private:
     void apply_x11();
+    void install_filter();
+    void remove_filter();
     void grab_keyboard();
     void ungrab_keyboard();
+    void take_key(const std::string &key);
 
     QImage frame_;
     bool grabbed_ = false;
+    bool x11_ready_ = false;
+    bool filter_on_ = false;
     std::function<void(const std::string &key)> key_fn_;
     std::function<void(const char *type, double x, double y)> pointer_fn_;
 };

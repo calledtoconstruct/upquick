@@ -34,17 +34,45 @@ function move(direction) {
   loadRows();
 }
 
+function hexColor(value, fallback) {
+  if (typeof value !== "string" || value.length !== 7 || value.charAt(0) !== "#")
+    return fallback;
+  var digits = "0123456789abcdefABCDEF";
+  var i;
+  for (i = 1; i < 7; i += 1) {
+    if (digits.indexOf(value.charAt(i)) < 0)
+      return fallback;
+  }
+  return value;
+}
+
+function palette() {
+  var colors = { background: "#1e1e2e", foreground: "#cdd6f4", accent: "#89b4fa" };
+  try {
+    var theme = shellApi && shellApi.data ? shellApi.data.get("theme") : null;
+    if (theme && theme.available !== false) {
+      colors.background = hexColor(theme.background, colors.background);
+      colors.foreground = hexColor(theme.foreground, colors.foreground);
+      colors.accent = hexColor(theme.accent, colors.accent);
+    }
+  } catch (error) {
+    void error;
+  }
+  return colors;
+}
+
 function paint(ctx) {
-  ctx.fillRect(0, 0, WIDTH, HEIGHT, "#1e1e2e");
-  ctx.fillText("Bar order", 16, 18, { size: 14, color: "#89b4fa", align: "left", baseline: "middle" });
+  var colors = palette();
+  ctx.fillRect(0, 0, WIDTH, HEIGHT, colors.background);
+  ctx.fillText("Bar order", 16, 18, { size: 14, color: colors.accent, align: "left", baseline: "middle" });
   var index = 0;
   while (index < rows.length && index < 8) {
     var y = HEADER + index * ROW;
     if (index === cursor)
-      ctx.fillRect(8, y + 2, WIDTH - 16, ROW - 4, "#313244");
+      ctx.fillRect(8, y + 2, WIDTH - 16, ROW - 4, colors.accent);
     ctx.fillText(rows[index], 16, y + ROW / 2, {
       size: 13,
-      color: index === cursor ? "#89b4fa" : "#cdd6f4",
+      color: index === cursor ? colors.background : colors.foreground,
       align: "left",
       baseline: "middle"
     });
@@ -52,7 +80,7 @@ function paint(ctx) {
   }
   ctx.fillText("Left and Right move the row. Escape returns.", 16, HEIGHT - 18, {
     size: 12,
-    color: "#6c7086",
+    color: colors.foreground,
     align: "left",
     baseline: "middle"
   });
