@@ -183,6 +183,12 @@ void check_lock_path()
     const std::string path = upquick_lock_path("/run/user/1000", true, 1000);
     expect(path.find("polybar") == std::string::npos, "lock path is not the polybar lock",
            __LINE__);
+    expect_str(upquick_lock_path("/run/user/1000", true, 1000, "Virtual-2"),
+               "/run/user/1000/upquick-1000-Virtual-2.lock", "each screen has its own lock",
+               __LINE__);
+    expect_str(upquick_lock_path("/run/user/1000", true, 1000, "../x"),
+               "/run/user/1000/upquick-1000.lock", "a bad screen name keeps the shared lock",
+               __LINE__);
 }
 
 const char *executable_or(const char *first, const char *second)

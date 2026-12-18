@@ -2,6 +2,7 @@
 
 #include <cerrno>
 #include <chrono>
+#include <cstring>
 #include <string>
 
 #include <fcntl.h>
@@ -22,13 +23,34 @@ bool runtime_is_directory(const char *path)
     return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
+bool screen_token(const char *monitor)
+{
+    if (monitor == nullptr || monitor[0] == '\0' || monitor[0] == '-')
+        return false;
+    const std::size_t length = std::strlen(monitor);
+    if (length > 64 || std::strstr(monitor, "..") != nullptr)
+        return false;
+    for (std::size_t i = 0; i < length; ++i) {
+        const char c = monitor[i];
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+            || c == '.' || c == '_' || c == '+' || c == '-';
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
 } // namespace
 
 std::string upquick_lock_path(const char *xdg_runtime_dir,
                               bool runtime_dir_exists,
-                              unsigned uid)
+                              unsigned uid,
+                              const char *monitor)
 {
-    const std::string name = "upquick-" + std::to_string(uid) + ".lock";
+    std::string name = "upquick-" + std::to_string(uid);
+    if (screen_token(monitor))
+        name += std::string("-") + monitor;
+    name += ".lock";
     if (runtime_dir_exists && xdg_runtime_dir != nullptr && xdg_runtime_dir[0] != '\0') {
         std::string dir(xdg_runtime_dir);
         while (dir.size() > 1 && dir.back() == '/')
@@ -64,8 +86,10 @@ ProcessLock::~ProcessLock()
 bool ProcessLock::acquire()
 {
     const char *runtime = getenv("XDG_RUNTIME_DIR");
+    const char *monitor = getenv("MONITOR");
     const std::string path = upquick_lock_path(
-        runtime, runtime_is_directory(runtime), static_cast<unsigned>(getuid()));
+        runtime, runtime_is_directory(runtime), static_cast<unsigned>(getuid()),
+        screen_token(monitor) ? monitor : nullptr);
     const int fd = open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0)
         return false;
@@ -77,11 +101,28 @@ bool ProcessLock::acquire()
     return true;
 }
 
+bool ProcessLock::acquire_primary()
+{
+    const char *runtime = getenv("XDG_RUNTIME_DIR");
+    const std::string path = upquick_lock_path(
+        runtime, runtime_is_directory(runtime), static_cast<unsigned>(getuid()));
+    const int fd = open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0)
+        return false;
+    if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
+        fd_ = fd;
+        return true;
+    }
+    close(fd);
+    return false;
+}
+
 bool ProcessLock::acquire_immediate(bool *busy)
 {
     if (busy != nullptr)
         *busy = false;
     const char *runtime = getenv("XDG_RUNTIME_DIR");
+    // Menu and pick signals use the unsuffixed lock, which one bar holds.
     const std::string path = upquick_lock_path(
         runtime, runtime_is_directory(runtime), static_cast<unsigned>(getuid()));
     const int fd = open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);

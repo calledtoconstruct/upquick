@@ -21,6 +21,8 @@ struct ScreenOutput {
     int height = 0;
     int x = 0;
     int y = 0;
+    // Interface size: 1, 1.25, 1.6, 2, 3, or 4. Empty when xrandr did not report one.
+    std::string scale;
 };
 
 // Name is empty when the desktop file should not be shown.

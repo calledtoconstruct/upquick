@@ -58,6 +58,8 @@ struct BarFacts {
     bool monitors_available = true;
     bool weather_available = false;
     std::string weather_text;
+    // The screen this bar is pinned to. Empty keeps the focused screen's chips.
+    std::string screen;
 };
 
 struct ClickResult {

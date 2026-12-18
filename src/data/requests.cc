@@ -582,6 +582,68 @@ bool request_action_ok(const std::string &action)
     return true;
 }
 
+bool take_plan_word(const std::string &plan, std::size_t &index, std::string &word)
+{
+    while (index < plan.size() && plan[index] == ' ')
+        ++index;
+    if (index >= plan.size())
+        return false;
+    const std::size_t start = index;
+    while (index < plan.size() && plan[index] != ' ')
+        ++index;
+    word = plan.substr(start, index - start);
+    return true;
+}
+
+bool plan_count_ok(const std::string &value)
+{
+    return value == "10" || (value.size() == 1 && value[0] >= '1' && value[0] <= '9');
+}
+
+bool commit_plan_ok(const std::string &plan)
+{
+    std::size_t index = 0;
+    std::string word;
+    bool any = false;
+    while (take_plan_word(plan, index, word)) {
+        any = true;
+        if (word == "mode") {
+            if (!take_plan_word(plan, index, word))
+                return false;
+            if (word != "together" && word != "each" && word != "list")
+                return false;
+        } else if (word == "count") {
+            std::string name;
+            std::string number;
+            if (!take_plan_word(plan, index, name) || !take_plan_word(plan, index, number))
+                return false;
+            if (!screen_name_ok(name) || !plan_count_ok(number))
+                return false;
+        } else if (word == "role") {
+            if (!take_plan_word(plan, index, word))
+                return false;
+            if (word == "extend")
+                continue;
+            if (word != "mirror" && word != "single")
+                return false;
+            std::string name;
+            if (!take_plan_word(plan, index, name) || !screen_name_ok(name))
+                return false;
+        } else if (word == "place") {
+            std::string name;
+            std::string side;
+            if (!take_plan_word(plan, index, name) || !take_plan_word(plan, index, side))
+                return false;
+            if (!screen_name_ok(name))
+                return false;
+            if (side != "left" && side != "right" && side != "above" && side != "below")
+                return false;
+        } else
+            return false;
+    }
+    return any;
+}
+
 bool request_detail_ok(const std::string &detail)
 {
     if (detail.size() > 256)
@@ -764,6 +826,69 @@ bool append_notification(const std::string &home, const std::string &app, const 
     return write_file(path, row);
 }
 
+std::string desk_counts_json(const std::string &folder)
+{
+    struct Row {
+        std::string name;
+        int value = 0;
+    };
+    std::vector<Row> rows;
+    if (!folder.empty()) {
+        const std::string text = read_file(folder + "/desk-counts", 8192);
+        std::string line;
+        for (std::size_t i = 0; i <= text.size(); ++i) {
+            if (i != text.size() && text[i] != '\n') {
+                if (text[i] != '\r')
+                    line.push_back(text[i]);
+                continue;
+            }
+            const std::string row = trim_copy(line);
+            line.clear();
+            const auto split = row.find(' ');
+            if (split == std::string::npos || split == 0 || split + 1 >= row.size())
+                continue;
+            const std::string name = row.substr(0, split);
+            const std::string mark = trim_copy(row.substr(split + 1));
+            if (!screen_name_ok(name) || mark.empty())
+                continue;
+            int value = 0;
+            bool digits = true;
+            for (char digit : mark) {
+                if (digit < '0' || digit > '9') {
+                    digits = false;
+                    break;
+                }
+                value = value * 10 + (digit - '0');
+                if (value > 10)
+                    digits = false;
+            }
+            if (!digits || value < 1 || value > 10)
+                continue;
+            bool replaced = false;
+            for (Row &have : rows) {
+                if (have.name == name) {
+                    have.value = value;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced)
+                rows.push_back(Row{name, value});
+        }
+    }
+    std::string json = "{";
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (i != 0)
+            json += ',';
+        json += '"';
+        json += rows[i].name;
+        json += "\":";
+        json += std::to_string(rows[i].value);
+    }
+    json += '}';
+    return json;
+}
+
 std::string attach_desk(const std::string &screens, const std::string &home)
 {
     if (screens.empty() || screens.back() != '}')
@@ -779,7 +904,9 @@ std::string attach_desk(const std::string &screens, const std::string &home)
     out.pop_back();
     out += ",\"mode\":\"";
     out += mode;
-    out += "\"}";
+    out += "\",\"counts\":";
+    out += desk_counts_json(folder);
+    out += '}';
     return out;
 }
 
@@ -915,8 +1042,13 @@ ShellRequest shell_request(const std::string &action, const std::string &detail,
             return unbound_request();
         return spawn_request({"up-desk", "count", output, mark});
     }
-    if (action == "monitor-keep")
-        return spawn_request({"up-desk", "keep"});
+    if (action == "monitor-keep") {
+        if (detail.empty())
+            return spawn_request({"up-desk", "keep"});
+        if (!commit_plan_ok(detail))
+            return unbound_request();
+        return spawn_request({"up-desk", "commit", detail});
+    }
     if (action == "monitor-revert")
         return spawn_request({"up-desk", "revert"});
     if (action == "idle-lock")

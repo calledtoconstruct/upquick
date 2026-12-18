@@ -140,6 +140,9 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "upquick: lock busy\n");
         return 1;
     }
+    // One bar also holds the unsuffixed lock so --menu still finds a bar.
+    ProcessLock leader;
+    leader.acquire_primary();
 
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("upquick"));

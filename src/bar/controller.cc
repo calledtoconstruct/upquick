@@ -410,6 +410,7 @@ void DockController::publish()
         || screens_cache_.find("\"name\":") != std::string::npos;
     facts.weather_available = weather_.available;
     facts.weather_text = weather_.text;
+    facts.screen = pin_;
     const BarRow row = build_bar_row(facts, load_plugin_order());
     bar_->set_row(row);
     if (surface_ != nullptr)
@@ -634,7 +635,14 @@ void DockController::scroll_workspace(int direction)
 {
     if (!i3_snapshot_.available)
         return;
-    const std::string name = workspace_scroll_name(i3_snapshot_.workspaces, direction);
+    std::vector<I3Workspace> mine;
+    for (const I3Workspace &workspace : i3_snapshot_.workspaces) {
+        if (!pin_.empty() && workspace.output != pin_)
+            continue;
+        mine.push_back(workspace);
+    }
+    const std::string name = workspace_scroll_name(
+        pin_.empty() ? i3_snapshot_.workspaces : mine, direction);
     if (!name.empty())
         i3_.focus(name);
 }

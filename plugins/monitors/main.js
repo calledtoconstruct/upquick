@@ -5,7 +5,15 @@ var HEIGHT = 320;
 var mode = "together";
 var selected = "";
 var counts = {};
+var scales = {};
+var places = {};
+var arrangement = "";
+var shown = "";
 var pending = false;
+var stagedMode = false;
+var stagedRole = "";
+var stagedPlace = false;
+var stagedCounts = {};
 var notice = "";
 var cursor = 0;
 var targets = [];
@@ -53,6 +61,139 @@ function countOf(name) {
   if (value > 10)
     return 10;
   return value;
+}
+
+function outputNamed(outputs, name) {
+  var index = 0;
+  while (index < outputs.length) {
+    var output = outputs[index];
+    if (output && output.name === name)
+      return output;
+    index += 1;
+  }
+  return null;
+}
+
+function knownScale(value) {
+  var index = 0;
+  while (index < SCALES.length) {
+    if (SCALES[index] === value)
+      return value;
+    index += 1;
+  }
+  return "";
+}
+
+function scaleOf(outputs, name) {
+  if (typeof scales[name] === "string") {
+    var saved = knownScale(scales[name]);
+    if (saved)
+      return saved;
+  }
+  var output = outputNamed(outputs, name);
+  if (!output)
+    return "";
+  return knownScale(typeof output.scale === "string" ? output.scale : "");
+}
+
+function metrics(output) {
+  if (!output)
+    return null;
+  var width = output.width;
+  var height = output.height;
+  var x = output.x;
+  var y = output.y;
+  if (typeof width !== "number" || typeof height !== "number" || typeof x !== "number" || typeof y !== "number")
+    return null;
+  if (width !== width || height !== height || x !== x || y !== y || width <= 0 || height <= 0)
+    return null;
+  return { x: x, y: y, w: width, h: height };
+}
+
+function roleOf(outputs) {
+  var boxes = [];
+  var index = 0;
+  while (index < outputs.length) {
+    var box = metrics(outputs[index]);
+    if (box)
+      boxes.push(box);
+    index += 1;
+  }
+  if (boxes.length === 0)
+    return "";
+  if (boxes.length === 1)
+    return "single";
+  var same = true;
+  index = 1;
+  while (index < boxes.length) {
+    if (Math.abs(boxes[index].x - boxes[0].x) > 2 || Math.abs(boxes[index].y - boxes[0].y) > 2)
+      same = false;
+    index += 1;
+  }
+  return same ? "mirror" : "extend";
+}
+
+function roleNow(outputs) {
+  if (arrangement === "extend" || arrangement === "mirror" || arrangement === "single")
+    return arrangement;
+  return roleOf(outputs);
+}
+
+function placeOf(name, outputs) {
+  if (typeof places[name] === "string" && places[name])
+    return places[name];
+  if (roleOf(outputs) !== "extend")
+    return "";
+  var mine = null;
+  var minx = 0;
+  var miny = 0;
+  var maxr = 0;
+  var maxb = 0;
+  var others = 0;
+  var index = 0;
+  while (index < outputs.length) {
+    var output = outputs[index];
+    var box = metrics(output);
+    var outputName = output && typeof output.name === "string" ? output.name : "";
+    if (box && outputName === name)
+      mine = box;
+    else if (box) {
+      if (others === 0) {
+        minx = box.x;
+        miny = box.y;
+        maxr = box.x + box.w;
+        maxb = box.y + box.h;
+      } else {
+        if (box.x < minx)
+          minx = box.x;
+        if (box.y < miny)
+          miny = box.y;
+        if (box.x + box.w > maxr)
+          maxr = box.x + box.w;
+        if (box.y + box.h > maxb)
+          maxb = box.y + box.h;
+      }
+      others += 1;
+    }
+    index += 1;
+  }
+  if (!mine || others < 1)
+    return "";
+  var best = "";
+  var gap = -1;
+  function consider(ok, label, distance) {
+    if (!ok)
+      return;
+    if (best === "" || distance > gap) {
+      best = label;
+      gap = distance;
+    }
+  }
+  consider(mine.x + mine.w <= minx + 2, "left", minx - (mine.x + mine.w));
+  consider(mine.x >= maxr - 2, "right", mine.x - maxr);
+  consider(mine.y + mine.h <= miny + 2, "above", miny - (mine.y + mine.h));
+  consider(mine.y >= maxb - 2, "below", mine.y - maxb);
+  return best;
 }
 
 function span(count, gap) {
@@ -109,6 +250,9 @@ function buildTargets(outputs) {
       });
       index += 1;
     }
+    var currentScale = scaleOf(outputs, name);
+    var currentPlace = placeOf(name, outputs);
+    var currentRole = roleNow(outputs);
     var scaleW = span(6, 8);
     index = 0;
     while (index < SCALES.length) {
@@ -120,7 +264,8 @@ function buildTargets(outputs) {
         h: 28,
         action: "display-scale",
         detail: name + " " + SCALES[index],
-        id: "scale-" + SCALES[index]
+        id: "scale-" + SCALES[index],
+        on: currentScale === SCALES[index]
       });
       index += 1;
     }
@@ -134,14 +279,15 @@ function buildTargets(outputs) {
         w: placeW,
         h: 28,
         action: "monitor-place",
-        detail: name + " " + PLACES[index]
+        detail: name + " " + PLACES[index],
+        on: currentPlace === PLACES[index]
       });
       index += 1;
     }
     var roles = [
-      { label: "Extend", detail: "extend" },
-      { label: "Mirror", detail: "mirror " + name },
-      { label: "This screen", detail: "single " + name }
+      { label: "Extend", detail: "extend", verb: "extend" },
+      { label: "Mirror", detail: "mirror " + name, verb: "mirror" },
+      { label: "This screen", detail: "single " + name, verb: "single" }
     ];
     var roleW = span(3, 8);
     index = 0;
@@ -153,7 +299,8 @@ function buildTargets(outputs) {
         w: roleW,
         h: 28,
         action: "monitor-role",
-        detail: roles[index].detail
+        detail: roles[index].detail,
+        on: currentRole === roles[index].verb
       });
       index += 1;
     }
@@ -200,8 +347,17 @@ function buildTargets(outputs) {
   }
   addTarget(list, { label: "Back", x: 16, y: 288, w: WIDTH - 32, h: 28, action: "open-plugin", detail: "menu" });
   targets = list;
+  if (!name)
+    shown = "none";
+  else
+    shown = name + " " + mode + " " + (scaleOf(outputs, name) || "-") + " " + (placeOf(name, outputs) || "-") + " "
+      + countOf(name) + " " + (roleNow(outputs) || "-");
+  var wanted = "scale-1.25";
+  var marked = scaleOf(outputs, name);
+  if (marked)
+    wanted = "scale-" + marked;
   var scale = 0;
-  while (scale < targets.length && targets[scale].id !== "scale-1.25")
+  while (scale < targets.length && targets[scale].id !== wanted)
     scale += 1;
   if (scale < targets.length)
     cursor = scale;
@@ -210,14 +366,74 @@ function buildTargets(outputs) {
 }
 
 function loadDesk() {
+  if (pending)
+    return;
+  scales = {};
+  places = {};
+  arrangement = "";
   try {
     var screens = shellApi.data.get("screens");
     if (screens && (screens.mode === "together" || screens.mode === "each" || screens.mode === "list"))
       mode = screens.mode;
+    counts = {};
+    if (screens && screens.counts) {
+      var key;
+      for (key in screens.counts) {
+        var value = screens.counts[key];
+        if (typeof value === "number" && value === value)
+          counts[key] = value;
+      }
+    }
+    var outputs = outputsOf(screens);
+    var index = 0;
+    while (index < outputs.length) {
+      var output = outputs[index];
+      var outputName = output && typeof output.name === "string" ? output.name : "";
+      var scale = output && typeof output.scale === "string" ? knownScale(output.scale) : "";
+      if (outputName && scale)
+        scales[outputName] = scale;
+      index += 1;
+    }
+    arrangement = roleOf(outputs);
   } catch (error) {
     void error;
   }
   buildTargets(outputList());
+}
+
+function clearStaged() {
+  stagedMode = false;
+  stagedRole = "";
+  stagedPlace = false;
+  stagedCounts = {};
+}
+
+function planOf() {
+  var parts = [];
+  var name;
+  if (stagedMode)
+    parts.push("mode " + mode);
+  for (name in stagedCounts) {
+    if (stagedCounts[name])
+      parts.push("count " + name + " " + countOf(name));
+  }
+  if (stagedRole)
+    parts.push("role " + stagedRole);
+  if (stagedPlace) {
+    for (name in places) {
+      if (places[name])
+        parts.push("place " + name + " " + places[name]);
+    }
+  }
+  var plan = "";
+  var index = 0;
+  while (index < parts.length) {
+    if (index)
+      plan += " ";
+    plan += parts[index];
+    index += 1;
+  }
+  return plan;
 }
 
 function remember(target) {
@@ -225,9 +441,11 @@ function remember(target) {
     return;
   if (target.action === "select")
     selected = target.detail;
-  else if (target.action === "workspace-mode")
+  else if (target.action === "workspace-mode") {
     mode = target.detail;
-  else if (target.action === "workspace-count") {
+    stagedMode = true;
+    pending = true;
+  } else if (target.action === "workspace-count") {
     var name = target.detail.split(" ")[0];
     var next = countOf(name);
     if (target.detail.charAt(target.detail.length - 1) === "+")
@@ -235,8 +453,28 @@ function remember(target) {
     else
       next = next > 1 ? next - 1 : 1;
     counts[name] = next;
-  } else if (target.action === "monitor-place" || target.action === "monitor-role")
+    stagedCounts[name] = true;
     pending = true;
+  } else if (target.action === "display-scale") {
+    var scaleParts = target.detail.split(" ");
+    if (scaleParts.length >= 2)
+      scales[scaleParts[0]] = scaleParts[1];
+  } else if (target.action === "monitor-place") {
+    var placeParts = target.detail.split(" ");
+    if (placeParts.length >= 2)
+      places[placeParts[0]] = placeParts[1];
+    stagedPlace = true;
+    pending = true;
+  } else if (target.action === "monitor-role") {
+    if (target.detail === "extend")
+      arrangement = "extend";
+    else if (target.detail.indexOf("mirror ") === 0)
+      arrangement = "mirror";
+    else if (target.detail.indexOf("single ") === 0)
+      arrangement = "single";
+    stagedRole = target.detail;
+    pending = true;
+  }
   else if (target.action === "monitor-keep" || target.action === "monitor-revert")
     pending = false;
 }
@@ -244,8 +482,30 @@ function remember(target) {
 function ask(target) {
   if (!target || !target.action)
     return;
+  if (target.action === "monitor-revert") {
+    clearStaged();
+    pending = false;
+    loadDesk();
+    return;
+  }
+  if (target.action === "monitor-keep") {
+    var plan = planOf();
+    clearStaged();
+    remember(target);
+    if (plan) {
+      try {
+        shellApi.request("monitor-keep", plan);
+      } catch (error) {
+        void error;
+      }
+    }
+    buildTargets(outputList());
+    return;
+  }
+  var deferred = target.action === "monitor-place" || target.action === "monitor-role"
+    || target.action === "workspace-mode" || target.action === "workspace-count";
   remember(target);
-  if (target.action !== "select") {
+  if (!deferred && target.action !== "select") {
     try {
       if (target.detail)
         shellApi.request(target.action, target.detail);

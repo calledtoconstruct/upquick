@@ -13,6 +13,7 @@
 #include <QImageReader>
 
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -783,6 +784,13 @@ void check_hardware_requests()
            __LINE__);
     const ShellRequest extend = shell_request("monitor-role", "extend", "/tmp", "/up", "");
     expect(same_argv(extend.argv, {"up-desk", "role", "extend"}), "extend spawns the desk tool", __LINE__);
+    const ShellRequest kept = shell_request("monitor-keep", "", "/tmp", "/up", "");
+    expect(same_argv(kept.argv, {"up-desk", "keep"}), "keep with no plan reloads the desktop", __LINE__);
+    const ShellRequest commit = shell_request("monitor-keep", "mode each place HDMI-1 right", "/tmp", "/up", "");
+    expect(same_argv(commit.argv, {"up-desk", "commit", "mode each place HDMI-1 right"}),
+           "keep with a plan commits that layout", __LINE__);
+    const ShellRequest bad_plan = shell_request("monitor-keep", "mode sideways", "/tmp", "/up", "");
+    expect(bad_plan.kind == RequestKind::Unbound, "keep rejects an unknown plan", __LINE__);
     const ShellRequest bad_name = shell_request("display-scale", "-eDP-1 1.25", "/tmp", "/up", "");
     expect(bad_name.kind == RequestKind::Unknown, "a dash-leading output is rejected", __LINE__);
     const ShellRequest open_scale = shell_request("display-scale", "", "/tmp", "/up", "");
@@ -823,8 +831,11 @@ void check_monitors_card()
                "1 sets the first output to normal scale", __LINE__);
     }
     realm.pointer_card("up", "left", 69, 158, 0);
-    expect(actions.recorded.size() == 2 && same_argv(actions.recorded[1], {"up-desk", "place", "eDP-1", "left"}),
-           "left places the selected output", __LINE__);
+    expect(actions.recorded.size() == 1, "left waits for keep", __LINE__);
+    realm.pointer_card("up", "left", 20, 266, 0);
+    expect(actions.recorded.size() == 2
+               && same_argv(actions.recorded[1], {"up-desk", "commit", "place eDP-1 left"}),
+           "keep places the selected output", __LINE__);
     const std::size_t before = actions.recorded.size();
     realm.pointer_card("up", "left", 40, 8, 0);
     expect(actions.recorded.size() == before, "a click on the title does nothing", __LINE__);
@@ -1055,6 +1066,76 @@ void check_menu_display_scale()
     }
 }
 
+void check_screen_scale_and_counts()
+{
+    const char *saved = std::getenv("XDG_CONFIG_HOME");
+    const std::string previous = saved == nullptr ? std::string() : saved;
+    const bool had = saved != nullptr;
+    const std::string dir = "/tmp/upquick-desk-current";
+    expect(system(("rm -rf " + dir + " && mkdir -p " + dir + "/up").c_str()) == 0, "desk config directory",
+           __LINE__);
+    setenv("XDG_CONFIG_HOME", dir.c_str(), 1);
+    {
+        std::ofstream mode(dir + "/up/desk-mode");
+        mode << "each\n";
+        std::ofstream counts(dir + "/up/desk-counts");
+        counts << "HDMI-1 4\neDP-1 7\n";
+    }
+    const std::string attached = attach_desk("{\"outputs\":[]}", "/unused");
+    expect(attached.find("\"mode\":\"each\"") != std::string::npos, "saved workspace mode is attached", __LINE__);
+    expect(attached.find("\"HDMI-1\":4") != std::string::npos, "saved workspace counts are attached", __LINE__);
+    expect(attached.find("\"eDP-1\":7") != std::string::npos, "each screen keeps its own count", __LINE__);
+    const std::string query =
+        "eDP-1 connected primary 960x540+0+0 (normal left inverted right x axis y axis) 309mm x 174mm\n"
+        "   1920x1080     60.01*+\n"
+        "HDMI-1 connected 1920x1080+960+0 (normal left inverted right x axis y axis) 510mm x 290mm\n"
+        "   1920x1080     60.00*+\n"
+        "DP-1 disconnected (normal left inverted right x axis y axis)\n"
+        "   1920x1080     60.00\n";
+    const std::string json = screens_json(parse_screens(query));
+    expect(json.find("\"name\":\"eDP-1\"") != std::string::npos && json.find("\"scale\":\"2\"") != std::string::npos,
+           "a doubled interface is scale 2", __LINE__);
+    expect(json.find("\"name\":\"HDMI-1\"") != std::string::npos && json.find("\"scale\":\"1\"") != std::string::npos,
+           "an unscaled screen is scale 1", __LINE__);
+    if (had)
+        setenv("XDG_CONFIG_HOME", previous.c_str(), 1);
+    else
+        unsetenv("XDG_CONFIG_HOME");
+}
+
+void check_monitor_current_settings()
+{
+    const std::string source = plugin_source("monitors");
+    expect(!source.empty(), "monitors plugin source is readable", __LINE__);
+    if (source.empty())
+        return;
+    ActionRunner actions;
+    actions.hook = ignore_spawn;
+    JsRealm realm("monitors", "monitors");
+    realm.bind_actions(&actions, "/tmp");
+    bind_theme(realm,
+               "{\"mode\":\"each\",\"counts\":{\"eDP-1\":7,\"HDMI-1\":4},"
+               "\"outputs\":["
+               "{\"name\":\"eDP-1\",\"primary\":true,\"mode\":\"1920x1080\",\"width\":1920,\"height\":1080,"
+               "\"x\":0,\"y\":0,\"scale\":\"1\"},"
+               "{\"name\":\"HDMI-1\",\"primary\":false,\"mode\":\"1920x1080\",\"width\":960,\"height\":540,"
+               "\"x\":1920,\"y\":0,\"scale\":\"2\"}]}",
+               "");
+    expect(realm.start(source, "main.js", {}) == JsStart::Ready, "current monitor card loads", __LINE__);
+    expect(!realm.begin_card().closed, "current monitor card opens", __LINE__);
+    realm.note_opened();
+    realm.show_card();
+    expect_str(realm.global_string("shown"), "eDP-1 each 1 left 7 extend",
+               "the primary screen shows its current layout", __LINE__);
+    realm.pointer_card("up", "left", 250, 50, 0);
+    expect_str(realm.global_string("shown"), "HDMI-1 each 2 right 4 extend",
+               "the other screen shows its own scale, side, and workspace count", __LINE__);
+    realm.pointer_card("up", "left", 278, 122, 0);
+    expect(!actions.recorded.empty()
+               && same_argv(actions.recorded.back(), {"xrandr", "--output", "HDMI-1", "--scale", "0.5x0.5"}),
+           "the highlighted scale belongs to the selected screen", __LINE__);
+}
+
 void check_display_scale_card()
 {
     const std::string source = plugin_source("monitors");
@@ -1082,14 +1163,14 @@ void check_display_scale_card()
                "125% enlarges the primary output", __LINE__);
     }
     realm.pointer_card("up", "left", 240, 86, 0);
-    expect(actions.recorded.size() == 2 && same_argv(actions.recorded[1], {"up-desk", "mode", "each"}),
-           "each screen is the second mode", __LINE__);
     realm.pointer_card("up", "left", 392, 194, 0);
-    expect(actions.recorded.size() == 3 && same_argv(actions.recorded[2], {"up-desk", "role", "single", "HDMI-1"}),
-           "this screen keeps only the selected output", __LINE__);
     realm.pointer_card("up", "left", 48, 230, 0);
-    expect(actions.recorded.size() == 4 && same_argv(actions.recorded[3], {"up-desk", "count", "HDMI-1", "-"}),
-           "minus removes one workspace from the selected output", __LINE__);
+    expect(actions.recorded.size() == 1, "layout choices wait for keep", __LINE__);
+    realm.pointer_card("up", "left", 20, 266, 0);
+    expect(actions.recorded.size() == 2
+               && same_argv(actions.recorded[1],
+                            {"up-desk", "commit", "mode each count HDMI-1 9 role single HDMI-1"}),
+           "keep applies the mode, the workspace count, and this screen", __LINE__);
     JsRealm empty("monitors", "monitors");
     ActionRunner quiet;
     quiet.hook = ignore_spawn;
@@ -1323,6 +1404,8 @@ int main(int argc, char **argv)
     check_monitors_keys();
     check_menu_bluetooth();
     check_menu_display_scale();
+    check_screen_scale_and_counts();
+    check_monitor_current_settings();
     check_display_scale_card();
     check_absent_card();
     check_menu_plugin();

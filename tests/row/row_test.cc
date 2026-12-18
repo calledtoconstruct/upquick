@@ -799,6 +799,13 @@ void check_second_screen()
     const BarRow row = build_bar_row(facts);
     const std::vector<std::string> numbers = texts_of(row.left, "workspace");
     expect(numbers == std::vector<std::string>{"1"}, "a second screen shows only its own workspace", __LINE__);
+    facts.screen = "eDP-1";
+    const BarRow pinned = build_bar_row(facts);
+    const std::vector<std::string> pinned_names = texts_of(pinned.left, "workspace");
+    expect(pinned_names == std::vector<std::string>{"1"}, "a bar pinned to the first screen stays there",
+           __LINE__);
+    if (pinned.left.size() > 1)
+        expect_str(pinned.left[1].workspace_name, "1", "the pinned bar names workspace 1", __LINE__);
     expect(row.left.size() > 1, "the focused workspace is on the bar", __LINE__);
     if (row.left.size() > 1) {
         expect_str(row.left[1].text, "1", "workspace 11 reads as 1", __LINE__);

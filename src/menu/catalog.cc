@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -467,9 +468,58 @@ std::string keys_json(const std::vector<KeyRow> &rows)
     return writer.str();
 }
 
+static bool current_mode_line(const std::string &row, int *width, int *height)
+{
+    if (width == nullptr || height == nullptr || row.find('*') == std::string::npos)
+        return false;
+    int mode_width = 0;
+    int mode_height = 0;
+    int used = 0;
+    if (std::sscanf(row.c_str(), "%dx%d%n", &mode_width, &mode_height, &used) != 2 || mode_width <= 0
+        || mode_height <= 0)
+        return false;
+    if (static_cast<std::size_t>(used) < row.size()) {
+        const char next = row[static_cast<std::size_t>(used)];
+        if (next != ' ' && next != 'i' && next != '\t')
+            return false;
+    }
+    *width = mode_width;
+    *height = mode_height;
+    return true;
+}
+
+static void apply_interface_scale(ScreenOutput *output, int panel_width, int panel_height)
+{
+    if (output == nullptr || panel_width <= 0 || panel_height <= 0 || output->width <= 0 || output->height <= 0)
+        return;
+    const double width_ratio = static_cast<double>(panel_width) / static_cast<double>(output->width);
+    const double height_ratio = static_cast<double>(panel_height) / static_cast<double>(output->height);
+    struct Factor {
+        double value;
+        const char *label;
+    };
+    const Factor factors[] = {{1, "1"}, {1.25, "1.25"}, {1.6, "1.6"}, {2, "2"}, {3, "3"}, {4, "4"}};
+    for (const Factor &factor : factors) {
+        if (std::fabs(width_ratio - factor.value) < 0.08 && std::fabs(height_ratio - factor.value) < 0.08) {
+            output->scale = factor.label;
+            return;
+        }
+    }
+}
+
 std::vector<ScreenOutput> parse_screens(const std::string &xrandr)
 {
     std::vector<ScreenOutput> outputs;
+    int current = -1;
+    int panel_width = 0;
+    int panel_height = 0;
+    auto finish = [&]() {
+        if (current >= 0)
+            apply_interface_scale(&outputs[static_cast<std::size_t>(current)], panel_width, panel_height);
+        current = -1;
+        panel_width = 0;
+        panel_height = 0;
+    };
     std::string line;
     for (std::size_t i = 0; i <= xrandr.size(); ++i) {
         if (i != xrandr.size() && xrandr[i] != '\n') {
@@ -478,34 +528,48 @@ std::vector<ScreenOutput> parse_screens(const std::string &xrandr)
         }
         const std::string row = trim(line);
         line.clear();
+        if (row.find(" disconnected") != std::string::npos) {
+            finish();
+            continue;
+        }
         const auto connected = row.find(" connected");
-        if (connected == std::string::npos || connected == 0)
+        if (connected != std::string::npos && connected != 0) {
+            finish();
+            ScreenOutput output;
+            output.name = row.substr(0, connected);
+            if (!screen_name_ok(output.name))
+                continue;
+            output.primary = row.find(" connected primary") != std::string::npos;
+            const auto mode_at = row.find_first_of("0123456789", connected);
+            if (mode_at == std::string::npos)
+                continue;
+            int width = 0;
+            int height = 0;
+            int x = 0;
+            int y = 0;
+            char mark_x = 0;
+            char mark_plus_a = 0;
+            const int matched = std::sscanf(row.c_str() + mode_at, "%dx%d%c%d%c%d", &width, &height, &mark_x, &x,
+                                             &mark_plus_a, &y);
+            if (matched != 6 || mark_x != '+' || mark_plus_a != '+' || width <= 0 || height <= 0)
+                continue;
+            output.width = width;
+            output.height = height;
+            output.x = x;
+            output.y = y;
+            output.mode = std::to_string(width) + "x" + std::to_string(height);
+            outputs.push_back(std::move(output));
+            current = static_cast<int>(outputs.size()) - 1;
             continue;
-        ScreenOutput output;
-        output.name = row.substr(0, connected);
-        if (!screen_name_ok(output.name))
-            continue;
-        output.primary = row.find(" connected primary") != std::string::npos;
-        const auto mode_at = row.find_first_of("0123456789", connected);
-        if (mode_at == std::string::npos)
-            continue;
-        int width = 0;
-        int height = 0;
-        int x = 0;
-        int y = 0;
-        char mark_x = 0;
-        char mark_plus_a = 0;
-        const int matched = std::sscanf(row.c_str() + mode_at, "%dx%d%c%d%c%d", &width, &height, &mark_x, &x,
-                                         &mark_plus_a, &y);
-        if (matched != 6 || mark_x != '+' || mark_plus_a != '+' || width <= 0 || height <= 0)
-            continue;
-        output.width = width;
-        output.height = height;
-        output.x = x;
-        output.y = y;
-        output.mode = std::to_string(width) + "x" + std::to_string(height);
-        outputs.push_back(std::move(output));
+        }
+        int mode_width = 0;
+        int mode_height = 0;
+        if (current >= 0 && panel_width == 0 && current_mode_line(row, &mode_width, &mode_height)) {
+            panel_width = mode_width;
+            panel_height = mode_height;
+        }
     }
+    finish();
     return outputs;
 }
 
@@ -681,6 +745,10 @@ std::string screens_json(const std::vector<ScreenOutput> &outputs)
         writer.integer(output.x);
         writer.key("y");
         writer.integer(output.y);
+        if (!output.scale.empty()) {
+            writer.key("scale");
+            writer.string(output.scale);
+        }
         writer.end_object();
     }
     writer.end_array();

@@ -3,9 +3,11 @@
 #include <string>
 
 // Early PRs lock this path with flock -w 2. Not the polybar launch lock.
+// A screen token (MONITOR) gets its own file so each screen can keep a bar.
 std::string upquick_lock_path(const char *xdg_runtime_dir,
                               bool runtime_dir_exists,
-                              unsigned uid);
+                              unsigned uid,
+                              const char *monitor = nullptr);
 
 // LOCK_EX with a millisecond cap. The process call uses 2000.
 bool upquick_lock_fd(int fd, int timeout_ms);
@@ -22,6 +24,8 @@ public:
     bool acquire();
     // Non-blocking. busy is true when another upquick holds the lock.
     bool acquire_immediate(bool *busy);
+    // The unsuffixed lock. One bar holds it so a later --menu reaches a bar.
+    bool acquire_primary();
 
 private:
     int fd_ = -1;

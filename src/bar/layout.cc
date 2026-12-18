@@ -263,8 +263,12 @@ BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plug
                 focused_output = workspace.output;
         }
         for (const I3Workspace &workspace : ordered) {
-            if (second && !focused_output.empty() && workspace.output != focused_output)
+            if (!facts.screen.empty()) {
+                if (workspace.output != facts.screen)
+                    continue;
+            } else if (second && !focused_output.empty() && workspace.output != focused_output) {
                 continue;
+            }
             ModuleView module;
             module.id = "workspace";
             const int local = workspace.index > 10 ? ((workspace.index - 1) % 10) + 1 : workspace.index;
