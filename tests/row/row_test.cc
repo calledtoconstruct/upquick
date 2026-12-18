@@ -507,6 +507,8 @@ void check_row()
     std::vector<I3Workspace> workspaces;
     expect(i3_parse_workspaces(payload, &workspaces), "parse workspaces", __LINE__);
     expect_int(static_cast<int>(workspaces.size()), 3, "three workspaces", __LINE__);
+    expect_int(workspaces[0].index, 10, "first parsed workspace is 10", __LINE__);
+    expect_str(workspaces[0].output, "HDMI-1", "the struct keeps the output", __LINE__);
     facts.i3.seq = 1;
     facts.i3.available = true;
     facts.i3.mode = "default";
@@ -709,6 +711,101 @@ void check_row()
     expect(!i3_focus_x_window("", 41943046), "an empty socket does not focus a window", __LINE__);
 }
 
+void check_absent_hardware()
+{
+    BarFacts facts;
+    facts.theme = default_theme(1);
+    facts.bluetooth_available = true;
+    facts.monitors_available = true;
+    VolumeSink sink;
+    sink.present = true;
+    sink.percent = 40;
+    facts.volume = volume_snapshot(sink, 1);
+    BatteryReading reading;
+    reading.present = true;
+    reading.percent = 80;
+    reading.state = BatteryState::Discharging;
+    facts.battery = battery_from_reading(reading, 1);
+
+    const BarRow present = build_bar_row(facts);
+    expect(find_id(present.right, "more") == nullptr, "present hardware has no overflow button", __LINE__);
+    expect(find_id(present.right, "battery") != nullptr && find_id(present.right, "bluetooth") != nullptr
+               && find_id(present.right, "monitors") != nullptr && find_id(present.right, "volume") != nullptr,
+           "present battery, bluetooth, display, and audio stay on the bar", __LINE__);
+
+    facts.battery = battery_missing(1);
+    facts.bluetooth_available = false;
+    facts.monitors_available = false;
+    facts.volume = volume_snapshot(VolumeSink{}, 2);
+    facts.weather_available = false;
+    const BarRow tucked = build_bar_row(facts);
+    expect(find_id(tucked.right, "battery") == nullptr, "a missing battery leaves the bar", __LINE__);
+    expect(find_id(tucked.right, "bluetooth") == nullptr, "a missing bluetooth adapter leaves the bar", __LINE__);
+    expect(find_id(tucked.right, "monitors") == nullptr, "a missing display leaves the bar", __LINE__);
+    expect(find_id(tucked.right, "volume") == nullptr, "a missing audio device leaves the bar", __LINE__);
+    expect(find_id(tucked.right, "weather") != nullptr, "weather stays when hardware is absent", __LINE__);
+    expect(find_id(tucked.right, "cpu") != nullptr && find_id(tucked.right, "date") != nullptr,
+           "cpu and the clock stay when hardware is absent", __LINE__);
+    const ModuleView *more = find_id(tucked.right, "more");
+    expect(more != nullptr && tucked.right.back().id == "more",
+           "absent hardware is tucked under a button on the far right", __LINE__);
+    if (more != nullptr)
+        expect_str(more->text, "\u22EE", "the overflow button is three vertical dots", __LINE__);
+    const PressResult open = module_press("more", true);
+    expect(open.kind == PressKind::Surface && !open.close && open.id == "more",
+           "the overflow button opens its flyout", __LINE__);
+    const PressResult idle = module_press("more");
+    expect(idle.kind == PressKind::None && idle.id.empty(), "the flyout stays closed until it is loaded",
+           __LINE__);
+
+    facts.battery = battery_from_reading(reading, 3);
+    facts.bluetooth_available = false;
+    facts.monitors_available = true;
+    facts.volume = volume_snapshot(sink, 3);
+    const BarRow bluetooth_only = build_bar_row(facts);
+    expect(find_id(bluetooth_only.right, "bluetooth") == nullptr, "only the missing adapter leaves the bar",
+           __LINE__);
+    expect(find_id(bluetooth_only.right, "battery") != nullptr && find_id(bluetooth_only.right, "monitors") != nullptr
+               && find_id(bluetooth_only.right, "volume") != nullptr,
+           "present hardware stays beside one missing adapter", __LINE__);
+    expect(bluetooth_only.right.back().id == "more", "one missing device still adds the overflow button",
+           __LINE__);
+
+    facts.bluetooth_available = true;
+    facts.volume = volume_pending(4);
+    const BarRow pending = build_bar_row(facts);
+    expect(find_id(pending.right, "volume") != nullptr, "volume stays while audio is still being read", __LINE__);
+    expect(find_id(pending.right, "more") == nullptr, "a pending volume reading is not absent hardware", __LINE__);
+}
+
+void check_second_screen()
+{
+    BarFacts facts;
+    facts.theme = default_theme(1);
+    facts.i3.seq = 2;
+    facts.i3.available = true;
+    facts.i3.mode = "default";
+    const std::string payload =
+        "["
+        "{\"num\":1,\"name\":\"1\",\"focused\":false,\"visible\":true,\"urgent\":false,\"output\":\"eDP-1\"},"
+        "{\"num\":11,\"name\":\"11\",\"focused\":true,\"visible\":true,\"urgent\":false,\"output\":\"HDMI-1\"}"
+        "]";
+    std::vector<I3Workspace> workspaces;
+    expect(i3_parse_workspaces(payload, &workspaces), "parse two screens", __LINE__);
+    facts.i3.workspaces = workspaces;
+    const std::string i3_text = i3_json(facts.i3);
+    expect(i3_text.find("output") == std::string::npos, "second screen snapshot omits output", __LINE__);
+    expect(i3_text.find("HDMI") == std::string::npos, "second screen snapshot omits the output name", __LINE__);
+    const BarRow row = build_bar_row(facts);
+    const std::vector<std::string> numbers = texts_of(row.left, "workspace");
+    expect(numbers == std::vector<std::string>{"1"}, "a second screen shows only its own workspace", __LINE__);
+    expect(row.left.size() > 1, "the focused workspace is on the bar", __LINE__);
+    if (row.left.size() > 1) {
+        expect_str(row.left[1].text, "1", "workspace 11 reads as 1", __LINE__);
+        expect_str(row.left[1].workspace_name, "11", "the chip still names workspace 11", __LINE__);
+    }
+}
+
 } // namespace
 
 int main()
@@ -721,6 +818,8 @@ int main()
     check_press();
     check_window();
     check_row();
+    check_second_screen();
+    check_absent_hardware();
     if (g_failures != 0) {
         std::fprintf(stderr, "upquick: row_test %d failed\n", g_failures);
         return 1;

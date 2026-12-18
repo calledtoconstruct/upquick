@@ -53,6 +53,9 @@ struct BarFacts {
     VolumeSnapshot volume;
     I3Snapshot i3;
     ThemeSnapshot theme;
+    // True until a sample says the adapter or a connected output is missing.
+    bool bluetooth_available = true;
+    bool monitors_available = true;
     bool weather_available = false;
     std::string weather_text;
 };

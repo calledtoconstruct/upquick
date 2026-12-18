@@ -122,6 +122,16 @@ std::string read_file(const std::string &path, std::size_t cap)
     return text;
 }
 
+std::string trim_copy(std::string text)
+{
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' '))
+        text.pop_back();
+    std::size_t start = 0;
+    while (start < text.size() && (text[start] == ' ' || text[start] == '\n' || text[start] == '\r'))
+        ++start;
+    return text.substr(start);
+}
+
 bool write_file(const std::string &path, const std::string &body)
 {
     const auto slash = path.rfind('/');
@@ -754,6 +764,25 @@ bool append_notification(const std::string &home, const std::string &app, const 
     return write_file(path, row);
 }
 
+std::string attach_desk(const std::string &screens, const std::string &home)
+{
+    if (screens.empty() || screens.back() != '}')
+        return screens;
+    std::string mode = "together";
+    const std::string folder = config_up(home);
+    if (!folder.empty()) {
+        const std::string saved = trim_copy(read_file(folder + "/desk-mode", 32));
+        if (saved == "together" || saved == "each" || saved == "list")
+            mode = saved;
+    }
+    std::string out = screens;
+    out.pop_back();
+    out += ",\"mode\":\"";
+    out += mode;
+    out += "\"}";
+    return out;
+}
+
 ShellRequest shell_request(const std::string &action, const std::string &detail, const std::string &home,
                            const std::string &up_root, const std::string &data_dirs)
 {
@@ -820,8 +849,76 @@ ShellRequest shell_request(const std::string &action, const std::string &detail,
     }
     if (action == "night-light")
         return spawn_request({"up-night-light"});
-    if (action == "display-scale")
-        return spawn_request({"up-display-scale"});
+    if (action == "display-scale") {
+        if (detail.empty())
+            return internal_request("open-plugin", "monitors");
+        const auto split = detail.find(' ');
+        if (split == std::string::npos || split == 0 || split + 1 >= detail.size())
+            return unbound_request();
+        const std::string output = detail.substr(0, split);
+        const std::string factor = detail.substr(split + 1);
+        if (!screen_name_ok(output))
+            return unbound_request();
+        const char *scale = nullptr;
+        if (factor == "1" || factor == "1.0")
+            scale = "1x1";
+        else if (factor == "1.25")
+            scale = "0.8x0.8";
+        else if (factor == "1.6")
+            scale = "0.625x0.625";
+        else if (factor == "2" || factor == "2.0")
+            scale = "0.5x0.5";
+        else if (factor == "3" || factor == "3.0")
+            scale = "0.333333x0.333333";
+        else if (factor == "4" || factor == "4.0")
+            scale = "0.25x0.25";
+        if (scale == nullptr)
+            return unbound_request();
+        return spawn_request({"xrandr", "--output", output, "--scale", scale});
+    }
+    if (action == "monitor-place") {
+        const auto split = detail.find(' ');
+        if (split == std::string::npos || split == 0 || split + 1 >= detail.size())
+            return unbound_request();
+        const std::string output = detail.substr(0, split);
+        const std::string side = detail.substr(split + 1);
+        if (!screen_name_ok(output))
+            return unbound_request();
+        if (side != "left" && side != "right" && side != "above" && side != "below")
+            return unbound_request();
+        return spawn_request({"up-desk", "place", output, side});
+    }
+    if (action == "monitor-role") {
+        if (detail == "extend")
+            return spawn_request({"up-desk", "role", "extend"});
+        const auto split = detail.find(' ');
+        if (split == std::string::npos || split == 0 || split + 1 >= detail.size())
+            return unbound_request();
+        const std::string verb = detail.substr(0, split);
+        const std::string output = detail.substr(split + 1);
+        if ((verb != "mirror" && verb != "single") || !screen_name_ok(output))
+            return unbound_request();
+        return spawn_request({"up-desk", "role", verb, output});
+    }
+    if (action == "workspace-mode") {
+        if (detail != "together" && detail != "each" && detail != "list")
+            return unbound_request();
+        return spawn_request({"up-desk", "mode", detail});
+    }
+    if (action == "workspace-count") {
+        const auto split = detail.find(' ');
+        if (split == std::string::npos || split == 0 || split + 1 >= detail.size())
+            return unbound_request();
+        const std::string output = detail.substr(0, split);
+        const std::string mark = detail.substr(split + 1);
+        if (!screen_name_ok(output) || (mark != "+" && mark != "-"))
+            return unbound_request();
+        return spawn_request({"up-desk", "count", output, mark});
+    }
+    if (action == "monitor-keep")
+        return spawn_request({"up-desk", "keep"});
+    if (action == "monitor-revert")
+        return spawn_request({"up-desk", "revert"});
     if (action == "idle-lock")
         return spawn_request({"up-idle-lock"});
     if (action == "ready-sound")

@@ -5,9 +5,11 @@
 #include <string>
 #include <vector>
 
-// index is i3's workspace num (polybar %index% with index-sort), not a visible-list position.
+// index is i3's workspace num, not a visible-list position.
+// output is the screen that workspace is on. The JSON snapshot omits it.
 struct I3Workspace {
     std::string name;
+    std::string output;
     int index = 0;
     bool focused = false;
     bool visible = false;
@@ -28,7 +30,7 @@ I3Snapshot i3_pending(std::uint64_t seq);
 I3Snapshot i3_down(std::uint64_t seq);
 std::string i3_json(const I3Snapshot &snapshot);
 
-// Copies name, num, focused, visible, and urgent only. Drops output, rect, and titles.
+// Copies name, num, output, focused, visible, and urgent. Drops rect and titles.
 bool i3_parse_workspaces(const std::string &payload, std::vector<I3Workspace> *workspaces);
 bool i3_parse_string_field(const std::string &payload, const char *key, std::string *value);
 

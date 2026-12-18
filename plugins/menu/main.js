@@ -90,7 +90,7 @@ var tree = {
     { label: "Bar order", action: "open-plugin", detail: "bar-order" },
     { label: "Night Light", action: "night-light" },
     { label: "Monitors", action: "open-plugin", detail: "monitors" },
-    { label: "Display scale", action: "display-scale" },
+    { label: "Display scale", action: "open-plugin", detail: "monitors" },
     { label: "Idle Lock", action: "idle-lock" },
     { label: "Ready Sound", action: "ready-sound" },
     { label: "Login Screen", action: "login-screen" },

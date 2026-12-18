@@ -24,7 +24,25 @@ ModuleView plain(const std::string &id, const char *icon, const std::string &tex
 bool card_slot(const std::string &id)
 {
     return id == "date" || id == "volume" || id == "weather" || id == "world-clock" || id == "battery"
-        || id == "monitors" || id == "bluetooth";
+        || id == "monitors" || id == "bluetooth" || id == "more";
+}
+
+bool hardware_chip(const std::string &id)
+{
+    return id == "battery" || id == "bluetooth" || id == "monitors" || id == "volume";
+}
+
+bool hardware_present(const std::string &id, const BarFacts &facts)
+{
+    if (id == "battery")
+        return facts.battery.available;
+    if (id == "bluetooth")
+        return facts.bluetooth_available;
+    if (id == "monitors")
+        return facts.monitors_available;
+    if (id == "volume")
+        return facts.volume.available || facts.volume.reason == "pending";
+    return true;
 }
 
 bool bar_item(const std::string &id)
@@ -236,10 +254,21 @@ BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plug
 
     if (facts.i3.available) {
         const std::vector<I3Workspace> ordered = workspaces_by_index(facts.i3.workspaces);
+        bool second = false;
+        std::string focused_output;
         for (const I3Workspace &workspace : ordered) {
+            if (workspace.index > 10)
+                second = true;
+            if (workspace.focused)
+                focused_output = workspace.output;
+        }
+        for (const I3Workspace &workspace : ordered) {
+            if (second && !focused_output.empty() && workspace.output != focused_output)
+                continue;
             ModuleView module;
             module.id = "workspace";
-            module.text = std::to_string(workspace.index);
+            const int local = workspace.index > 10 ? ((workspace.index - 1) % 10) + 1 : workspace.index;
+            module.text = std::to_string(local);
             module.workspace_name = workspace.name;
             module.workspace_index = workspace.index;
             if (workspace.focused) {
@@ -263,7 +292,15 @@ BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plug
         }
     }
 
-    for (const std::string &id : resolve_plugin_order(plugin_order))
+    bool absent = false;
+    for (const std::string &id : resolve_plugin_order(plugin_order)) {
+        if (hardware_chip(id) && !hardware_present(id, facts)) {
+            absent = true;
+            continue;
+        }
         row.right.push_back(plugin_module(id, facts, row));
+    }
+    if (absent)
+        row.right.push_back(plain("more", nullptr, "\u22EE", row.accent, row.foreground));
     return row;
 }

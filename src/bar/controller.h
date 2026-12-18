@@ -77,6 +77,7 @@ private:
     void sample_cpu_memory();
     void sample_network();
     void sample_battery();
+    void sample_bluetooth();
     void sample_disk();
     void poll_inputs();
     void try_i3();
@@ -189,6 +190,7 @@ private:
     std::string apps_cache_ = "{\"apps\":[]}";
     std::string themes_cache_ = "{\"themes\":[]}";
     std::string keys_cache_ = "{\"keys\":[]}";
+    bool screens_sampled_ = false;
     std::string screens_cache_ = "{\"outputs\":[]}";
     std::string bluetooth_cache_ = "{\"available\":false,\"powered\":false,\"devices\":[]}";
     std::string pick_title_;

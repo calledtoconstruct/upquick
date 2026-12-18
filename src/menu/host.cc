@@ -73,9 +73,21 @@ QImage cover_image(const QImage &source, int width, int height)
 
 void DockController::refresh_screens()
 {
-    screens_cache_ = screens_json(parse_screens(capture_stdout({"xrandr", "--query"})));
-    if (screens_cache_.empty())
-        screens_cache_ = "{\"outputs\":[]}";
+    std::string json = screens_json(parse_screens(capture_stdout({"xrandr", "--query"})));
+    if (json.empty())
+        json = "{\"outputs\":[]}";
+    screens_cache_ = attach_desk(json, passwd_home());
+    screens_sampled_ = true;
+}
+
+void DockController::sample_bluetooth()
+{
+    if (open_slot_ == "bluetooth" || menu_slot_ == "bluetooth")
+        return;
+    bluetooth_cache_ = bluetooth_json(capture_stdout({"bluetoothctl", "show"}), "", "");
+    if (bluetooth_cache_.empty())
+        bluetooth_cache_ = "{\"available\":false,\"powered\":false,\"devices\":[]}";
+    publish();
 }
 
 void DockController::refresh_bluetooth()

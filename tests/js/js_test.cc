@@ -645,13 +645,25 @@ std::string many_screens()
     return json;
 }
 
-void bind_theme(JsRealm &realm, const std::string &screens, const std::string &bluetooth)
+void bind_theme(JsRealm &realm, const std::string &screens, const std::string &bluetooth,
+                const std::string &battery = std::string(), const std::string &volume = std::string())
 {
-    realm.bind_snapshot([screens, bluetooth](const std::string &name) {
+    realm.bind_snapshot([screens, bluetooth, battery, volume](const std::string &name) {
         if (name == "screens")
             return screens;
         if (name == "bluetooth")
             return bluetooth;
+        if (name == "battery") {
+            if (!battery.empty())
+                return battery;
+            return std::string("{\"source\":\"battery\",\"seq\":1,\"available\":true,\"percent\":80,"
+                               "\"charging\":false,\"state\":\"discharging\",\"low\":false}");
+        }
+        if (name == "volume") {
+            if (!volume.empty())
+                return volume;
+            return std::string("{\"source\":\"volume\",\"seq\":1,\"available\":true,\"percent\":40,\"muted\":false}");
+        }
         if (name == "theme")
             return std::string("{\"source\":\"theme\",\"seq\":1,\"available\":true,\"background\":\"#1e1e2e\","
                                "\"foreground\":\"#cdd6f4\",\"accent\":\"#89b4fa\",\"urgent\":\"#f38ba8\","
@@ -742,6 +754,42 @@ void check_hardware_requests()
     expect(short_mac.kind == RequestKind::Unbound, "a short address does not connect", __LINE__);
     const ShellRequest nonhex = shell_request("bluetooth-connect", "gggggggggggg", "/tmp", "/up", "");
     expect(nonhex.kind == RequestKind::Unbound, "a non-hex address does not connect", __LINE__);
+    const ShellRequest scale = shell_request("display-scale", "HDMI-1 1.25", "/tmp", "/up", "");
+    expect(scale.kind == RequestKind::Spawn, "display scale spawns xrandr", __LINE__);
+    expect(same_argv(scale.argv, {"xrandr", "--output", "HDMI-1", "--scale", "0.8x0.8"}),
+           "125% makes the interface larger", __LINE__);
+    const ShellRequest full = shell_request("display-scale", "eDP-1 1", "/tmp", "/up", "");
+    expect(same_argv(full.argv, {"xrandr", "--output", "eDP-1", "--scale", "1x1"}), "100% scale argv", __LINE__);
+    const ShellRequest retina = shell_request("display-scale", "eDP-1 1.6", "/tmp", "/up", "");
+    expect(same_argv(retina.argv, {"xrandr", "--output", "eDP-1", "--scale", "0.625x0.625"}), "1.6 scale argv",
+           __LINE__);
+    const ShellRequest twice = shell_request("display-scale", "eDP-1 2", "/tmp", "/up", "");
+    expect(same_argv(twice.argv, {"xrandr", "--output", "eDP-1", "--scale", "0.5x0.5"}), "2 scale argv", __LINE__);
+    const ShellRequest triple = shell_request("display-scale", "eDP-1 3", "/tmp", "/up", "");
+    expect(same_argv(triple.argv, {"xrandr", "--output", "eDP-1", "--scale", "0.333333x0.333333"}), "3 scale argv",
+           __LINE__);
+    const ShellRequest quad = shell_request("display-scale", "eDP-1 4", "/tmp", "/up", "");
+    expect(same_argv(quad.argv, {"xrandr", "--output", "eDP-1", "--scale", "0.25x0.25"}), "4 scale argv", __LINE__);
+    const ShellRequest bad_factor = shell_request("display-scale", "eDP-1 1.5", "/tmp", "/up", "");
+    expect(bad_factor.kind == RequestKind::Unbound, "an unknown factor does not scale", __LINE__);
+    const ShellRequest place = shell_request("monitor-place", "HDMI-1 left", "/tmp", "/up", "");
+    expect(same_argv(place.argv, {"up-desk", "place", "HDMI-1", "left"}), "place spawns the desk tool", __LINE__);
+    const ShellRequest mode = shell_request("workspace-mode", "each", "/tmp", "/up", "");
+    expect(same_argv(mode.argv, {"up-desk", "mode", "each"}), "each screen is a desk mode", __LINE__);
+    const ShellRequest bad_mode = shell_request("workspace-mode", "sideways", "/tmp", "/up", "");
+    expect(bad_mode.kind == RequestKind::Unbound, "an unknown desk mode is rejected", __LINE__);
+    const ShellRequest mirror = shell_request("monitor-role", "mirror HDMI-1", "/tmp", "/up", "");
+    expect(same_argv(mirror.argv, {"up-desk", "role", "mirror", "HDMI-1"}), "mirror spawns the desk tool",
+           __LINE__);
+    const ShellRequest extend = shell_request("monitor-role", "extend", "/tmp", "/up", "");
+    expect(same_argv(extend.argv, {"up-desk", "role", "extend"}), "extend spawns the desk tool", __LINE__);
+    const ShellRequest bad_name = shell_request("display-scale", "-eDP-1 1.25", "/tmp", "/up", "");
+    expect(bad_name.kind == RequestKind::Unknown, "a dash-leading output is rejected", __LINE__);
+    const ShellRequest open_scale = shell_request("display-scale", "", "/tmp", "/up", "");
+    expect(open_scale.kind == RequestKind::Internal, "display scale with no factor opens the card", __LINE__);
+    expect(same_argv(open_scale.argv, {"internal", "open-plugin", "monitors"}),
+           "display scale opens the monitors card", __LINE__);
+    expect(!tool_page_name("display-scale"), "display scale is not a separate tool page", __LINE__);
     const ShellRequest page = shell_request("bluetooth", "", "/tmp", "/up", "");
     expect(page.kind == RequestKind::Internal, "bluetooth opens the card", __LINE__);
     expect(same_argv(page.argv, {"internal", "open-plugin", "bluetooth"}), "bluetooth is the plugin page",
@@ -768,15 +816,18 @@ void check_monitors_card()
     expect(!card.closed, "monitors card opens", __LINE__);
     realm.note_opened();
     realm.show_card();
-    realm.pointer_card("up", "left", 40, 50, 0);
-    expect(actions.recorded.size() == 1, "a click on the first row runs one command", __LINE__);
+    realm.pointer_card("up", "left", 50, 122, 0);
+    expect(actions.recorded.size() == 1, "a click on 1 runs one command", __LINE__);
     if (!actions.recorded.empty()) {
-        expect(same_argv(actions.recorded[0], {"xrandr", "--output", "eDP-1", "--primary"}),
-               "the first row makes that output primary", __LINE__);
+        expect(same_argv(actions.recorded[0], {"xrandr", "--output", "eDP-1", "--scale", "1x1"}),
+               "1 sets the first output to normal scale", __LINE__);
     }
+    realm.pointer_card("up", "left", 69, 158, 0);
+    expect(actions.recorded.size() == 2 && same_argv(actions.recorded[1], {"up-desk", "place", "eDP-1", "left"}),
+           "left places the selected output", __LINE__);
     const std::size_t before = actions.recorded.size();
-    realm.pointer_card("up", "left", 40, 302, 0);
-    expect(actions.recorded.size() == before, "a click below the painted rows does nothing", __LINE__);
+    realm.pointer_card("up", "left", 40, 8, 0);
+    expect(actions.recorded.size() == before, "a click on the title does nothing", __LINE__);
 }
 
 void check_bluetooth_card()
@@ -941,11 +992,10 @@ void check_monitors_keys()
     realm.pointer_card("down", "left", 40, 50, 0);
     realm.pointer_card("up", "right", 40, 50, 0);
     expect(actions.recorded.empty(), "only a left click release changes the primary output", __LINE__);
-    realm.key_card("Down");
     realm.key_card("Return");
     expect(actions.recorded.size() == 1
-               && same_argv(actions.recorded[0], {"xrandr", "--output", "OUT-1", "--primary"}),
-           "down then return makes the second output primary", __LINE__);
+               && same_argv(actions.recorded[0], {"xrandr", "--output", "eDP-1", "--scale", "0.8x0.8"}),
+           "return sets 125% on the selected output", __LINE__);
     realm.key_card("Escape");
     expect(actions.recorded.size() == 2 && same_argv(actions.recorded[1], {"internal", "open-plugin", "menu"}),
            "escape leaves the monitors card", __LINE__);
@@ -976,6 +1026,133 @@ void check_menu_bluetooth()
         expect(same_argv(actions.recorded[0], {"internal", "open-plugin", "bluetooth"}),
                "the menu opens the bluetooth card", __LINE__);
     }
+}
+
+void check_menu_display_scale()
+{
+    const std::string source = menu_plugin();
+    expect(!source.empty(), "menu plugin source is readable", __LINE__);
+    if (source.empty())
+        return;
+    ActionRunner actions;
+    actions.hook = ignore_spawn;
+    JsRealm realm("menu", "menu");
+    realm.bind_actions(&actions, "/tmp");
+    bind_theme(realm, "{\"outputs\":[]}", "");
+    expect(realm.start(source, "main.js", {}) == JsStart::Ready, "menu loads for display scale", __LINE__);
+    const JsRealm::CardOpen card = realm.begin_card();
+    expect(!card.closed, "menu card opens for display scale", __LINE__);
+    realm.note_opened();
+    realm.show_card();
+    const char *word = "scale";
+    for (const char *letter = word; *letter != '\0'; ++letter)
+        realm.key_card(std::string(1, *letter).c_str());
+    realm.key_card("Return");
+    expect(actions.recorded.size() == 1, "searching scale runs one request", __LINE__);
+    if (!actions.recorded.empty()) {
+        expect(same_argv(actions.recorded[0], {"internal", "open-plugin", "monitors"}),
+               "the menu opens the monitors card", __LINE__);
+    }
+}
+
+void check_display_scale_card()
+{
+    const std::string source = plugin_source("monitors");
+    expect(!source.empty(), "monitors plugin source is readable", __LINE__);
+    if (source.empty())
+        return;
+    ActionRunner actions;
+    actions.hook = ignore_spawn;
+    JsRealm realm("monitors", "monitors");
+    realm.bind_actions(&actions, "/tmp");
+    bind_theme(realm,
+               "{\"outputs\":[{\"name\":\"eDP-1\",\"primary\":false,\"mode\":\"1920x1080\"},"
+               "{\"name\":\"HDMI-1\",\"primary\":true,\"mode\":\"1920x1080\"}]}",
+               "");
+    expect(realm.start(source, "main.js", {}) == JsStart::Ready, "monitors card loads with a primary output",
+           __LINE__);
+    const JsRealm::CardOpen card = realm.begin_card();
+    expect(!card.closed, "monitors card opens with a primary output", __LINE__);
+    realm.note_opened();
+    realm.show_card();
+    realm.pointer_card("up", "left", 126, 122, 0);
+    expect(actions.recorded.size() == 1, "125% runs one command", __LINE__);
+    if (!actions.recorded.empty()) {
+        expect(same_argv(actions.recorded[0], {"xrandr", "--output", "HDMI-1", "--scale", "0.8x0.8"}),
+               "125% enlarges the primary output", __LINE__);
+    }
+    realm.pointer_card("up", "left", 240, 86, 0);
+    expect(actions.recorded.size() == 2 && same_argv(actions.recorded[1], {"up-desk", "mode", "each"}),
+           "each screen is the second mode", __LINE__);
+    realm.pointer_card("up", "left", 392, 194, 0);
+    expect(actions.recorded.size() == 3 && same_argv(actions.recorded[2], {"up-desk", "role", "single", "HDMI-1"}),
+           "this screen keeps only the selected output", __LINE__);
+    realm.pointer_card("up", "left", 48, 230, 0);
+    expect(actions.recorded.size() == 4 && same_argv(actions.recorded[3], {"up-desk", "count", "HDMI-1", "-"}),
+           "minus removes one workspace from the selected output", __LINE__);
+    JsRealm empty("monitors", "monitors");
+    ActionRunner quiet;
+    quiet.hook = ignore_spawn;
+    empty.bind_actions(&quiet, "/tmp");
+    bind_theme(empty, "{\"outputs\":[]}", "");
+    expect(empty.start(source, "main.js", {}) == JsStart::Ready, "monitors card loads with no outputs", __LINE__);
+    expect(!empty.begin_card().closed, "monitors card opens with no outputs", __LINE__);
+    empty.note_opened();
+    empty.show_card();
+    empty.pointer_card("up", "left", 40, 50, 0);
+    expect(quiet.recorded.empty(), "a click does nothing when no display is connected", __LINE__);
+    expect(empty.global_string("notice").find("No display is connected.") != std::string::npos,
+           "the card says no display is connected", __LINE__);
+}
+
+void check_absent_card()
+{
+    const std::string source = plugin_source("more");
+    expect(!source.empty(), "absent-hardware plugin source is readable", __LINE__);
+    if (source.empty())
+        return;
+    ActionRunner actions;
+    actions.hook = ignore_spawn;
+    JsRealm realm("more", "more");
+    realm.bind_actions(&actions, "/tmp");
+    bind_theme(realm, "{\"outputs\":[]}", "{\"available\":false,\"powered\":false,\"devices\":[]}",
+               "{\"source\":\"battery\",\"seq\":1,\"available\":false,\"reason\":\"missing\"}",
+               "{\"source\":\"volume\",\"seq\":1,\"available\":false,\"reason\":\"unavailable\"}");
+    expect(realm.start(source, "main.js", {}) == JsStart::Ready, "absent-hardware card loads", __LINE__);
+    expect(!realm.begin_card().closed, "absent-hardware card opens", __LINE__);
+    realm.note_opened();
+    realm.show_card();
+    const std::string notice = realm.global_string("notice");
+    expect(notice.find("No display is connected.") != std::string::npos, "missing display is named", __LINE__);
+    expect(notice.find("No Bluetooth adapter is present.") != std::string::npos, "missing bluetooth is named",
+           __LINE__);
+    expect(notice.find("No audio device is present.") != std::string::npos, "missing audio is named", __LINE__);
+    expect(notice.find("No battery is installed.") != std::string::npos, "missing battery is named", __LINE__);
+    realm.pointer_card("up", "left", 40, 50, 0);
+    expect(actions.recorded.empty(), "an absent-hardware row does not run a command", __LINE__);
+
+    JsRealm one("more", "more");
+    ActionRunner one_actions;
+    one_actions.hook = ignore_spawn;
+    one.bind_actions(&one_actions, "/tmp");
+    bind_theme(one, "{\"outputs\":[{\"name\":\"eDP-1\",\"primary\":true,\"mode\":\"1920x1080\"}]}",
+               "{\"available\":false,\"powered\":false,\"devices\":[]}",
+               "{\"source\":\"battery\",\"seq\":1,\"available\":true,\"percent\":80,\"charging\":false,"
+               "\"state\":\"discharging\",\"low\":false}",
+               "{\"source\":\"volume\",\"seq\":1,\"available\":true,\"percent\":40,\"muted\":false}");
+    expect(one.start(source, "main.js", {}) == JsStart::Ready, "one-absence card loads", __LINE__);
+    expect(!one.begin_card().closed, "one-absence card opens", __LINE__);
+    one.note_opened();
+    one.show_card();
+    const std::string only = one.global_string("notice");
+    expect(only.find("No Bluetooth adapter is present.") != std::string::npos,
+           "the flyout names the missing adapter", __LINE__);
+    expect(only.find("No display is connected.") == std::string::npos, "a connected display is not called absent",
+           __LINE__);
+    expect(only.find("No battery is installed.") == std::string::npos, "an installed battery is not called absent",
+           __LINE__);
+    expect(only.find("No audio device is present.") == std::string::npos, "a present audio device is not called absent",
+           __LINE__);
 }
 
 void check_wallpaper_request()
@@ -1145,6 +1322,9 @@ int main(int argc, char **argv)
     check_bluetooth_edges();
     check_monitors_keys();
     check_menu_bluetooth();
+    check_menu_display_scale();
+    check_display_scale_card();
+    check_absent_card();
     check_menu_plugin();
     check_background_over_plugin_cap();
     check_background_orientation();

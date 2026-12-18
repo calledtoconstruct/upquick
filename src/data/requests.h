@@ -21,6 +21,9 @@ ShellRequest shell_request(const std::string &action, const std::string &detail,
                            const std::string &up_root, const std::string &data_dirs);
 
 std::string power_state_json(const std::string &home);
+
+// Adds the saved desk mode to a screens JSON object. Missing files mean together.
+std::string attach_desk(const std::string &screens, const std::string &home);
 std::string lock_state_json(const std::string &home);
 std::string notifications_state_json(const std::string &home);
 std::string ai_state_json(const std::string &home);

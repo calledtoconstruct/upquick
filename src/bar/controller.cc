@@ -387,6 +387,8 @@ void DockController::load_samples()
     sample_network();
     sample_battery();
     sample_disk();
+    refresh_screens();
+    sample_bluetooth();
 }
 
 void DockController::publish()
@@ -403,6 +405,9 @@ void DockController::publish()
     facts.volume = volume_;
     facts.i3 = i3_snapshot_;
     facts.theme = theme_;
+    facts.bluetooth_available = bluetooth_cache_.find("\"available\":true") != std::string::npos;
+    facts.monitors_available = !screens_sampled_
+        || screens_cache_.find("\"name\":") != std::string::npos;
     facts.weather_available = weather_.available;
     facts.weather_text = weather_.text;
     const BarRow row = build_bar_row(facts, load_plugin_order());
@@ -585,6 +590,7 @@ void DockController::start_timers()
     every(5000, &DockController::sample_cpu_memory);
     every(10000, &DockController::sample_network);
     every(30000, &DockController::sample_battery);
+    every(30000, &DockController::sample_bluetooth);
     every(60000, &DockController::sample_disk);
     every(100, &DockController::poll_inputs);
     every(5000, &DockController::try_i3);
@@ -1170,9 +1176,9 @@ void DockController::activate_slot(const std::string &slot)
         close_popup();
         return;
     }
-    if (slot == "monitors")
+    if (slot == "monitors" || slot == "more")
         refresh_screens();
-    else if (slot == "bluetooth")
+    if (slot == "bluetooth" || slot == "more")
         refresh_bluetooth();
     if (mapped) {
         JsRealm *previous = open_slot_.empty() ? nullptr : realm_for_slot(open_slot_);

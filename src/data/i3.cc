@@ -172,6 +172,10 @@ bool i3_parse_workspaces(const std::string &payload, std::vector<I3Workspace> *w
         I3Workspace workspace;
         workspace.index = num->as_int(0);
         workspace.name = name->text;
+        if (const JsonValue *output = item.find("output")) {
+            if (output->type == JsonValue::Type::String)
+                workspace.output = output->text;
+        }
         if (const JsonValue *focused = item.find("focused"))
             workspace.focused = focused->as_bool(false);
         if (const JsonValue *visible = item.find("visible"))
