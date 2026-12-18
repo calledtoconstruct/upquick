@@ -366,6 +366,8 @@ void UpQuickBar::keyPressEvent(QKeyEvent *event)
             return;
         }
         if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+            if (event->isAutoRepeat())
+                return;
             if (actions_ != nullptr && selected_station_ >= 1 && selected_station_ <= 9)
                 actions_->rename_desk(selected_station_, draft_);
             draft_.clear();
