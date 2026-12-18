@@ -1,10 +1,9 @@
-// Displays. Scale makes the interface larger. Together moves every screen at once.
+// Displays. Scale makes the interface larger. Separate and Single are desk modes.
 
 var WIDTH = 480;
 var HEIGHT = 320;
-var mode = "together";
+var mode = "separate";
 var selected = "";
-var counts = {};
 var scales = {};
 var places = {};
 var arrangement = "";
@@ -13,7 +12,6 @@ var pending = false;
 var stagedMode = false;
 var stagedRole = "";
 var stagedPlace = false;
-var stagedCounts = {};
 var notice = "";
 var cursor = 0;
 var targets = [];
@@ -52,15 +50,10 @@ function chosen(outputs) {
   return selected && !first ? "" : (selected || first);
 }
 
-function countOf(name) {
-  var value = counts[name];
-  if (typeof value !== "number" || value !== value)
-    return 10;
-  if (value < 1)
-    return 1;
-  if (value > 10)
-    return 10;
-  return value;
+function canonicalMode(value) {
+  if (value === "single" || value === "list")
+    return "single";
+  return "separate";
 }
 
 function outputNamed(outputs, name) {
@@ -231,11 +224,10 @@ function buildTargets(outputs) {
       index += 1;
     }
     var modes = [
-      { label: "Together", detail: "together" },
-      { label: "Each screen", detail: "each" },
-      { label: "One list", detail: "list" }
+      { label: "Separate", detail: "separate" },
+      { label: "Single", detail: "single" }
     ];
-    var modeW = span(3, 8);
+    var modeW = span(2, 8);
     index = 0;
     while (index < modes.length) {
       addTarget(list, {
@@ -304,33 +296,6 @@ function buildTargets(outputs) {
       });
       index += 1;
     }
-    addTarget(list, {
-      label: "−",
-      x: 16,
-      y: 216,
-      w: 64,
-      h: 28,
-      action: "workspace-count",
-      detail: name + " -"
-    });
-    addTarget(list, {
-      label: String(countOf(name)),
-      x: 88,
-      y: 216,
-      w: WIDTH - 176,
-      h: 28,
-      action: "",
-      detail: ""
-    });
-    addTarget(list, {
-      label: "+",
-      x: WIDTH - 80,
-      y: 216,
-      w: 64,
-      h: 28,
-      action: "workspace-count",
-      detail: name + " +"
-    });
   }
   if (pending && name) {
     var keepW = span(2, 8);
@@ -351,7 +316,7 @@ function buildTargets(outputs) {
     shown = "none";
   else
     shown = name + " " + mode + " " + (scaleOf(outputs, name) || "-") + " " + (placeOf(name, outputs) || "-") + " "
-      + countOf(name) + " " + (roleNow(outputs) || "-");
+      + (roleNow(outputs) || "-");
   var wanted = "scale-1.25";
   var marked = scaleOf(outputs, name);
   if (marked)
@@ -373,17 +338,8 @@ function loadDesk() {
   arrangement = "";
   try {
     var screens = shellApi.data.get("screens");
-    if (screens && (screens.mode === "together" || screens.mode === "each" || screens.mode === "list"))
-      mode = screens.mode;
-    counts = {};
-    if (screens && screens.counts) {
-      var key;
-      for (key in screens.counts) {
-        var value = screens.counts[key];
-        if (typeof value === "number" && value === value)
-          counts[key] = value;
-      }
-    }
+    if (screens)
+      mode = canonicalMode(screens.mode);
     var outputs = outputsOf(screens);
     var index = 0;
     while (index < outputs.length) {
@@ -405,7 +361,6 @@ function clearStaged() {
   stagedMode = false;
   stagedRole = "";
   stagedPlace = false;
-  stagedCounts = {};
 }
 
 function planOf() {
@@ -413,10 +368,6 @@ function planOf() {
   var name;
   if (stagedMode)
     parts.push("mode " + mode);
-  for (name in stagedCounts) {
-    if (stagedCounts[name])
-      parts.push("count " + name + " " + countOf(name));
-  }
   if (stagedRole)
     parts.push("role " + stagedRole);
   if (stagedPlace) {
@@ -443,17 +394,7 @@ function remember(target) {
     selected = target.detail;
   else if (target.action === "workspace-mode")
     mode = target.detail;
-  else if (target.action === "workspace-count") {
-    var name = target.detail.split(" ")[0];
-    var next = countOf(name);
-    if (target.detail.charAt(target.detail.length - 1) === "+")
-      next = next < 10 ? next + 1 : 10;
-    else
-      next = next > 1 ? next - 1 : 1;
-    counts[name] = next;
-    stagedCounts[name] = true;
-    pending = true;
-  } else if (target.action === "display-scale") {
+  else if (target.action === "display-scale") {
     var scaleParts = target.detail.split(" ");
     if (scaleParts.length >= 2)
       scales[scaleParts[0]] = scaleParts[1];
@@ -500,8 +441,7 @@ function ask(target) {
     buildTargets(outputList());
     return;
   }
-  var deferred = target.action === "monitor-place" || target.action === "monitor-role"
-    || target.action === "workspace-count";
+  var deferred = target.action === "monitor-place" || target.action === "monitor-role";
   remember(target);
   if (!deferred && target.action !== "select") {
     try {

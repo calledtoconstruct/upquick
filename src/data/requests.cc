@@ -610,7 +610,7 @@ bool commit_plan_ok(const std::string &plan)
         if (word == "mode") {
             if (!take_plan_word(plan, index, word))
                 return false;
-            if (word != "together" && word != "each" && word != "list")
+            if (word != "separate" && word != "single")
                 return false;
         } else if (word == "count") {
             std::string name;
@@ -826,15 +826,136 @@ bool append_notification(const std::string &home, const std::string &app, const 
     return write_file(path, row);
 }
 
-std::string desk_counts_json(const std::string &folder)
+// separate, or single when the file says single or the old list mode.
+// together, each, empty, and unknown stay separate. The file is not rewritten.
+std::string canonical_desk_mode(const std::string &saved)
 {
-    struct Row {
+    if (saved == "single" || saved == "list")
+        return "single";
+    return "separate";
+}
+
+bool desk_name_text_ok(const std::string &text)
+{
+    if (text.empty() || text.size() > 24)
+        return false;
+    for (unsigned char c : text) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' '
+            || c == '-';
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
+// Primary outputs first, then the others, each in the order the JSON listed them.
+std::vector<std::string> desk_output_names(const std::string &screens)
+{
+    std::vector<std::string> primary;
+    std::vector<std::string> rest;
+    JsonValue root;
+    if (!json_parse(screens, &root) || root.type != JsonValue::Type::Object)
+        return primary;
+    const JsonValue *list = root.find("outputs");
+    if (list == nullptr || list->type != JsonValue::Type::Array)
+        return primary;
+    for (const JsonValue &item : list->array) {
+        if (item.type != JsonValue::Type::Object)
+            continue;
         std::string name;
+        if (const JsonValue *field = item.find("name")) {
+            if (field->type == JsonValue::Type::String)
+                name = field->text;
+        }
+        if (!screen_name_ok(name))
+            continue;
+        bool is_primary = false;
+        if (const JsonValue *field = item.find("primary"))
+            is_primary = field->as_bool(false);
+        if (is_primary)
+            primary.push_back(std::move(name));
+        else
+            rest.push_back(std::move(name));
+    }
+    primary.insert(primary.end(), rest.begin(), rest.end());
+    return primary;
+}
+
+// A saved line is used only when it has one count per output, each at least 1, summing to 9.
+std::vector<int> saved_desk_split(const std::string &folder, int outputs)
+{
+    std::vector<int> counts;
+    if (folder.empty() || outputs <= 0)
+        return counts;
+    const std::string text = read_file(folder + "/desk-split", 256);
+    std::string line;
+    for (char c : text) {
+        if (c == '\n')
+            break;
+        if (c != '\r')
+            line.push_back(c);
+    }
+    std::string token;
+    auto flush = [&]() {
+        if (token.empty())
+            return;
         int value = 0;
+        bool digits = true;
+        for (char digit : token) {
+            if (digit < '0' || digit > '9') {
+                digits = false;
+                break;
+            }
+            value = value * 10 + (digit - '0');
+            if (value > 9) {
+                digits = false;
+                break;
+            }
+        }
+        counts.push_back(digits ? value : -1);
+        token.clear();
     };
-    std::vector<Row> rows;
+    for (char c : line) {
+        if (c == ' ' || c == '\t')
+            flush();
+        else
+            token.push_back(c);
+    }
+    flush();
+    if (static_cast<int>(counts.size()) != outputs) {
+        counts.clear();
+        return counts;
+    }
+    int sum = 0;
+    for (int value : counts) {
+        if (value < 1)
+            return {};
+        sum += value;
+    }
+    if (sum != 9)
+        return {};
+    return counts;
+}
+
+// Base is 9 / n. The first 9 % n outputs get one extra. Two outputs are 5 then 4.
+std::vector<int> even_desk_split(int outputs)
+{
+    std::vector<int> counts;
+    if (outputs <= 0)
+        return counts;
+    const int base = 9 / outputs;
+    const int extra = 9 % outputs;
+    for (int i = 0; i < outputs; ++i)
+        counts.push_back(i < extra ? base + 1 : base);
+    return counts;
+}
+
+std::string desk_names_json(const std::string &folder)
+{
+    std::string names[9];
+    bool have[9] = {};
     if (!folder.empty()) {
-        const std::string text = read_file(folder + "/desk-counts", 8192);
+        const std::string text = read_file(folder + "/desk-names", 8192);
         std::string line;
         for (std::size_t i = 0; i <= text.size(); ++i) {
             if (i != text.size() && text[i] != '\n') {
@@ -844,68 +965,67 @@ std::string desk_counts_json(const std::string &folder)
             }
             const std::string row = trim_copy(line);
             line.clear();
-            const auto split = row.find(' ');
-            if (split == std::string::npos || split == 0 || split + 1 >= row.size())
+            if (row.size() < 3 || row[0] < '1' || row[0] > '9' || row[1] != ' ')
                 continue;
-            const std::string name = row.substr(0, split);
-            const std::string mark = trim_copy(row.substr(split + 1));
-            if (!screen_name_ok(name) || mark.empty())
+            const std::string label = trim_copy(row.substr(2));
+            if (!desk_name_text_ok(label))
                 continue;
-            int value = 0;
-            bool digits = true;
-            for (char digit : mark) {
-                if (digit < '0' || digit > '9') {
-                    digits = false;
-                    break;
-                }
-                value = value * 10 + (digit - '0');
-                if (value > 10)
-                    digits = false;
-            }
-            if (!digits || value < 1 || value > 10)
-                continue;
-            bool replaced = false;
-            for (Row &have : rows) {
-                if (have.name == name) {
-                    have.value = value;
-                    replaced = true;
-                    break;
-                }
-            }
-            if (!replaced)
-                rows.push_back(Row{name, value});
+            names[row[0] - '1'] = label;
+            have[row[0] - '1'] = true;
         }
     }
     std::string json = "{";
-    for (std::size_t i = 0; i < rows.size(); ++i) {
-        if (i != 0)
+    bool first = true;
+    for (int i = 0; i < 9; ++i) {
+        if (!have[i])
+            continue;
+        if (!first)
             json += ',';
+        first = false;
         json += '"';
-        json += rows[i].name;
-        json += "\":";
-        json += std::to_string(rows[i].value);
+        json.push_back(static_cast<char>('1' + i));
+        json += "\":\"";
+        json += json_escape(names[i]);
+        json += '"';
     }
     json += '}';
     return json;
+}
+
+bool desk_editing_on(const std::string &folder)
+{
+    if (folder.empty())
+        return false;
+    return read_file(folder + "/desk-editing", 64).find('1') != std::string::npos;
 }
 
 std::string attach_desk(const std::string &screens, const std::string &home)
 {
     if (screens.empty() || screens.back() != '}')
         return screens;
-    std::string mode = "together";
     const std::string folder = config_up(home);
-    if (!folder.empty()) {
-        const std::string saved = trim_copy(read_file(folder + "/desk-mode", 32));
-        if (saved == "together" || saved == "each" || saved == "list")
-            mode = saved;
-    }
+    std::string saved;
+    if (!folder.empty())
+        saved = trim_copy(read_file(folder + "/desk-mode", 32));
+    const std::string mode = canonical_desk_mode(saved);
+    const std::vector<std::string> outputs = desk_output_names(screens);
+    std::vector<int> split = saved_desk_split(folder, static_cast<int>(outputs.size()));
+    if (split.empty())
+        split = even_desk_split(static_cast<int>(outputs.size()));
     std::string out = screens;
     out.pop_back();
     out += ",\"mode\":\"";
     out += mode;
-    out += "\",\"counts\":";
-    out += desk_counts_json(folder);
+    out += "\",\"split\":[";
+    for (std::size_t i = 0; i < split.size(); ++i) {
+        if (i != 0)
+            out += ',';
+        out += std::to_string(split[i]);
+    }
+    out += "],\"names\":";
+    out += desk_names_json(folder);
+    if (desk_editing_on(folder))
+        out += ",\"editing\":true";
     out += '}';
     return out;
 }
@@ -1028,20 +1148,12 @@ ShellRequest shell_request(const std::string &action, const std::string &detail,
         return spawn_request({"up-desk", "role", verb, output});
     }
     if (action == "workspace-mode") {
-        if (detail != "together" && detail != "each" && detail != "list")
+        if (detail != "separate" && detail != "single")
             return unbound_request();
         return spawn_request({"up-desk", "mode", detail});
     }
-    if (action == "workspace-count") {
-        const auto split = detail.find(' ');
-        if (split == std::string::npos || split == 0 || split + 1 >= detail.size())
-            return unbound_request();
-        const std::string output = detail.substr(0, split);
-        const std::string mark = detail.substr(split + 1);
-        if (!screen_name_ok(output) || (mark != "+" && mark != "-"))
-            return unbound_request();
-        return spawn_request({"up-desk", "count", output, mark});
-    }
+    if (action == "workspace-count")
+        return unbound_request();
     if (action == "monitor-keep") {
         if (detail.empty())
             return spawn_request({"up-desk", "keep"});
