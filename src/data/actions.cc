@@ -212,6 +212,13 @@ bool argv_uses_shell(const std::vector<std::string> &argv)
     return false;
 }
 
+std::vector<std::string> workspace_show_argv(const std::string &output, int index)
+{
+    if (output.empty() || index < 1 || index > 100)
+        return {};
+    return {"/usr/local/bin/up-desk", "show", output, std::to_string(index)};
+}
+
 std::string passwd_home()
 {
     const passwd *entry = getpwuid(getuid());
@@ -282,6 +289,25 @@ bool ActionRunner::request(const ShellRequest &req)
         return true;
     int pid = -1;
     if (!spawn_no_shell(req.argv, &pid))
+        return false;
+    if (pid > 0)
+        child_pids_.push_back(pid);
+    ++posix_spawns;
+    return true;
+}
+
+bool ActionRunner::show_workspace(const std::string &output, int index)
+{
+    const std::vector<std::string> argv = workspace_show_argv(output, index);
+    if (argv.empty())
+        return false;
+    recorded.push_back(argv);
+    if (hook != nullptr) {
+        hook(argv, hook_user);
+        return true;
+    }
+    int pid = -1;
+    if (!spawn_no_shell(argv, &pid))
         return false;
     if (pid > 0)
         child_pids_.push_back(pid);

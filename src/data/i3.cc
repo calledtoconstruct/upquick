@@ -211,10 +211,12 @@ std::vector<I3Workspace> workspaces_by_index(std::vector<I3Workspace> workspaces
     return workspaces;
 }
 
-std::string workspace_scroll_name(const std::vector<I3Workspace> &workspaces, int direction)
+namespace {
+
+bool workspace_scroll_choice(const std::vector<I3Workspace> &workspaces, int direction, I3Workspace *chosen)
 {
-    if (workspaces.empty() || direction == 0)
-        return {};
+    if (workspaces.empty() || direction == 0 || chosen == nullptr)
+        return false;
     const std::vector<I3Workspace> ordered = workspaces_by_index(workspaces);
     int focused = -1;
     for (int i = 0; i < static_cast<int>(ordered.size()); ++i) {
@@ -229,7 +231,26 @@ std::string workspace_scroll_name(const std::vector<I3Workspace> &workspaces, in
         next = (focused + 1) % count;
     else
         next = (focused - 1 + count) % count;
-    return ordered[static_cast<std::size_t>(next)].name;
+    *chosen = ordered[static_cast<std::size_t>(next)];
+    return true;
+}
+
+} // namespace
+
+std::string workspace_scroll_name(const std::vector<I3Workspace> &workspaces, int direction)
+{
+    I3Workspace chosen;
+    if (!workspace_scroll_choice(workspaces, direction, &chosen))
+        return {};
+    return chosen.name;
+}
+
+int workspace_scroll_index(const std::vector<I3Workspace> &workspaces, int direction)
+{
+    I3Workspace chosen;
+    if (!workspace_scroll_choice(workspaces, direction, &chosen))
+        return 0;
+    return chosen.index;
 }
 
 std::string workspace_command(const std::string &name)

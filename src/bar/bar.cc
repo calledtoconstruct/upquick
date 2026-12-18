@@ -311,7 +311,7 @@ void UpQuickBar::mousePressEvent(QMouseEvent *event)
         if (!hit.rect.contains(point))
             continue;
         if (hit.module.id == "workspace") {
-            actions_->focus_workspace(hit.module.workspace_name);
+            actions_->focus_workspace(hit.module.workspace_name, hit.module.workspace_index);
             actions_->close_popup();
             return;
         }

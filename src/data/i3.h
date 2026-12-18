@@ -44,6 +44,8 @@ bool i3_window_fullscreen_ids(const std::string &payload, std::set<int> *ids);
 
 std::vector<I3Workspace> workspaces_by_index(std::vector<I3Workspace> workspaces);
 std::string workspace_scroll_name(const std::vector<I3Workspace> &workspaces, int direction);
+// Index of the workspace workspace_scroll_name would return. 0 when nothing is selected.
+int workspace_scroll_index(const std::vector<I3Workspace> &workspaces, int direction);
 std::string workspace_command(const std::string &name);
 
 // True when the command reply is a non-empty array and every success field is true.

@@ -626,8 +626,10 @@ void DockController::run_command(const std::string &id)
     actions_.run(id, passwd_home());
 }
 
-void DockController::focus_workspace(const std::string &name)
+void DockController::focus_workspace(const std::string &name, int index)
 {
+    if (actions_.show_workspace(pin_, index))
+        return;
     i3_.focus(name);
 }
 
@@ -635,16 +637,19 @@ void DockController::scroll_workspace(int direction)
 {
     if (!i3_snapshot_.available)
         return;
+    if (pin_.empty()) {
+        const std::string name = workspace_scroll_name(i3_snapshot_.workspaces, direction);
+        if (!name.empty())
+            i3_.focus(name);
+        return;
+    }
     std::vector<I3Workspace> mine;
     for (const I3Workspace &workspace : i3_snapshot_.workspaces) {
-        if (!pin_.empty() && workspace.output != pin_)
+        if (workspace.output != pin_)
             continue;
         mine.push_back(workspace);
     }
-    const std::string name = workspace_scroll_name(
-        pin_.empty() ? i3_snapshot_.workspaces : mine, direction);
-    if (!name.empty())
-        i3_.focus(name);
+    actions_.show_workspace(pin_, workspace_scroll_index(mine, direction));
 }
 
 void DockController::close_popup()

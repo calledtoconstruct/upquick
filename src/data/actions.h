@@ -28,6 +28,10 @@ bool argv_uses_shell(const std::vector<std::string> &argv);
 
 std::string passwd_home();
 
+// /usr/local/bin/up-desk show OUTPUT NUMBER. Empty unless index is 1 through 100
+// and output is non-empty. The number has no leading zeros.
+std::vector<std::string> workspace_show_argv(const std::string &output, int index);
+
 enum class CommandKind { Unknown, Unbound, Spawn, Internal };
 
 // Records every argv it accepts. posix_spawnp runs only when hook is null.
@@ -47,6 +51,8 @@ public:
     bool uses_replacement(const std::string &id) const;
     CommandKind classify(const std::string &id, const std::string &home) const;
     bool run(const std::string &id, const std::string &home);
+    // Records the show argv. A hook does not spawn. False when the argv is empty.
+    bool show_workspace(const std::string &output, int index);
     // Records argv. posix_spawnp runs only for Spawn when hook is null.
     // Internal records and does not spawn.
     bool request(const ShellRequest &req);

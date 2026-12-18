@@ -647,6 +647,24 @@ void check_row()
     expect_str(find_id(urgent.right, "volume")->text_color, "#f38ba8", "muted color", __LINE__);
 
     expect_str(workspace_scroll_name(workspaces, 1), "web", "next workspace by index", __LINE__);
+    expect_int(workspace_scroll_index(workspaces, 1), 3, "next workspace index", __LINE__);
+    expect_int(workspace_scroll_index(workspaces, -1), 10, "wrap to workspace 10", __LINE__);
+    const std::vector<std::string> shown = workspace_show_argv("Virtual-2", 12);
+    expect_int(static_cast<int>(shown.size()), 4, "show argv", __LINE__);
+    expect_str(shown[0], "/usr/local/bin/up-desk", "desk program", __LINE__);
+    expect_str(shown[1], "show", "show command", __LINE__);
+    expect_str(shown[2], "Virtual-2", "clicked screen", __LINE__);
+    expect_str(shown[3], "12", "workspace number", __LINE__);
+    expect(workspace_show_argv("", 12).empty(), "an unpinned bar does not call up-desk", __LINE__);
+    expect(workspace_show_argv("Virtual-2", 0).empty(), "index 0 is not a workspace", __LINE__);
+    expect(workspace_show_argv("Virtual-2", 101).empty(), "index 101 is not a workspace", __LINE__);
+    ActionRunner desk;
+    desk.hook = [](const std::vector<std::string> &, void *) {};
+    expect(desk.show_workspace("Virtual-2", 12), "pinned show is recorded", __LINE__);
+    expect_int(desk.posix_spawns, 0, "the hook does not spawn", __LINE__);
+    expect_int(static_cast<int>(desk.recorded.size()), 1, "one show command", __LINE__);
+    expect_str(desk.recorded[0][2], "Virtual-2", "recorded screen", __LINE__);
+    expect(!desk.show_workspace("", 12), "empty pin is not a desk command", __LINE__);
     expect_str(workspace_scroll_name(workspaces, -1), "10", "wrap to the highest index", __LINE__);
     std::vector<I3Workspace> wrapped = workspaces;
     wrapped[0].focused = true;

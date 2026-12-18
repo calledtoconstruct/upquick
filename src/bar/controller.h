@@ -44,7 +44,7 @@ public:
     bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *result) override;
 
     void run_command(const std::string &id) override;
-    void focus_workspace(const std::string &name) override;
+    void focus_workspace(const std::string &name, int index) override;
     void scroll_workspace(int direction) override;
     void scroll_volume(int direction) override;
     void close_popup() override;

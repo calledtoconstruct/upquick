@@ -81,7 +81,7 @@ class BarActions {
 public:
     virtual ~BarActions() = default;
     virtual void run_command(const std::string &id) = 0;
-    virtual void focus_workspace(const std::string &name) = 0;
+    virtual void focus_workspace(const std::string &name, int index) = 0;
     virtual void scroll_workspace(int direction) = 0;
     virtual void scroll_volume(int direction) = 0;
     virtual void close_popup() = 0;
