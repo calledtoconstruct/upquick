@@ -1,5 +1,6 @@
 #include "data/requests.h"
 
+#include "bar/layout.h"
 #include "data/actions.h"
 #include "data/json.h"
 #include "menu/catalog.h"
@@ -826,15 +827,7 @@ bool append_notification(const std::string &home, const std::string &app, const 
     return write_file(path, row);
 }
 
-// separate, or single when the file says single or the old list mode.
-// together, each, empty, and unknown stay separate. The file is not rewritten.
-std::string canonical_desk_mode(const std::string &saved)
-{
-    if (saved == "single" || saved == "list")
-        return "single";
-    return "separate";
-}
-
+// canonical_desk_mode lives with the bar. Reading still does not rewrite the file.
 bool desk_name_text_ok(const std::string &text)
 {
     if (text.empty() || text.size() > 24)

@@ -509,6 +509,10 @@ void check_row()
     expect_int(static_cast<int>(workspaces.size()), 3, "three workspaces", __LINE__);
     expect_int(workspaces[0].index, 10, "first parsed workspace is 10", __LINE__);
     expect_str(workspaces[0].output, "HDMI-1", "the struct keeps the output", __LINE__);
+    for (I3Workspace &workspace : workspaces) {
+        if (workspace.focused)
+            workspace.occupied = true;
+    }
     facts.i3.seq = 1;
     facts.i3.available = true;
     facts.i3.mode = "default";
@@ -823,23 +827,31 @@ void check_station_row()
         "{\"outputs\":["
         "{\"name\":\"Virtual-2\",\"primary\":false,\"mode\":\"1280x800\"},"
         "{\"name\":\"Virtual-1\",\"primary\":true,\"mode\":\"1280x800\"}"
-        "],\"mode\":\"each\",\"counts\":{\"Virtual-1\":2}}";
+        "],\"mode\":\"separate\"}";
     const DeskPlace first = desk_place_for_screen(screens, "Virtual-1");
     expect_int(first.base, 1, "the primary screen owns station 1", __LINE__);
-    expect_int(first.count, 2, "a saved count is kept", __LINE__);
+    expect_int(first.count, 9, "separate lists nine workspaces", __LINE__);
     const DeskPlace second = desk_place_for_screen(screens, "Virtual-2");
     expect_int(second.base, 11, "the next screen starts at 11", __LINE__);
-    expect_int(second.count, 10, "a missing count is 10", __LINE__);
-    const std::string listed = screens.substr(0, screens.rfind("\"mode\":\"each\"")) + "\"mode\":\"list\",\"counts\":{\"Virtual-1\":2}}";
+    expect_int(second.count, 9, "the next screen lists nine workspaces", __LINE__);
+    const std::string listed =
+        "{\"outputs\":["
+        "{\"name\":\"Virtual-2\",\"primary\":false,\"mode\":\"1280x800\"},"
+        "{\"name\":\"Virtual-1\",\"primary\":true,\"mode\":\"1280x800\"}"
+        "],\"mode\":\"single\",\"split\":[5,4]}";
+    const DeskPlace list_first = desk_place_for_screen(listed, "Virtual-1");
+    expect_int(list_first.base, 1, "single starts the primary screen at 1", __LINE__);
+    expect_int(list_first.count, 5, "single keeps that screen's split count", __LINE__);
     const DeskPlace list_second = desk_place_for_screen(listed, "Virtual-2");
-    expect_int(list_second.base, 3, "one list continues after the first screen's count", __LINE__);
+    expect_int(list_second.base, 6, "single continues after the first screen's count", __LINE__);
+    expect_int(list_second.count, 4, "single gives the rest to the next screen", __LINE__);
 
     BarFacts facts;
     facts.theme = default_theme(1);
     facts.i3.available = true;
     facts.i3.mode = "default";
     facts.screen = "HDMI-1";
-    facts.desk_mode = "each";
+    facts.desk_mode = "separate";
     facts.desk_base = 11;
     facts.desk_count = 3;
     I3Workspace current;
@@ -848,19 +860,20 @@ void check_station_row()
     current.index = 11;
     current.visible = true;
     current.focused = true;
+    current.occupied = true;
     facts.i3.workspaces.push_back(current);
     const BarRow row = build_bar_row(facts);
     const std::vector<std::string> numbers = texts_of(row.left, "workspace");
-    expect(numbers == std::vector<std::string>{"1", "2", "3"}, "each screen shows every station", __LINE__);
+    expect(numbers == std::vector<std::string>{"1", "2", "3"}, "separate shows every station", __LINE__);
     expect_int(row.left[1].workspace_index, 11, "station 1 on the second screen is workspace 11", __LINE__);
     expect_str(row.left[1].background, "#89b4fa", "the station this screen is showing is marked", __LINE__);
     expect_int(row.left[2].workspace_index, 12, "station 2 is workspace 12", __LINE__);
     expect(row.left[2].background.empty(), "an unopened station stays plain", __LINE__);
-    facts.desk_mode = "list";
+    facts.desk_mode = "single";
     const BarRow global = build_bar_row(facts);
     const std::vector<std::string> global_numbers = texts_of(global.left, "workspace");
     expect(global_numbers == std::vector<std::string>{"11", "12", "13"},
-           "one list shows the workspace numbers", __LINE__);
+           "single shows the workspace numbers", __LINE__);
 }
 
 void check_second_screen()
@@ -877,6 +890,10 @@ void check_second_screen()
         "]";
     std::vector<I3Workspace> workspaces;
     expect(i3_parse_workspaces(payload, &workspaces), "parse two screens", __LINE__);
+    for (I3Workspace &workspace : workspaces) {
+        if (workspace.visible && !workspace.focused)
+            workspace.occupied = true;
+    }
     facts.i3.workspaces = workspaces;
     const std::string i3_text = i3_json(facts.i3);
     expect(i3_text.find("output") == std::string::npos, "second screen snapshot omits output", __LINE__);
@@ -901,28 +918,32 @@ void check_second_screen()
         expect_int(row.left[1].workspace_index, 11, "the chip keeps workspace 11", __LINE__);
     }
     facts.screen.clear();
-    facts.desk_mode = "each";
+    facts.desk_mode = "separate";
     const BarRow each_mode = build_bar_row(facts);
     if (each_mode.left.size() > 1)
-        expect_str(each_mode.left[1].text, "1", "each screen keeps the station digit", __LINE__);
-    facts.desk_mode = "list";
+        expect_str(each_mode.left[1].text, "1", "separate keeps the station digit", __LINE__);
+    facts.desk_mode = "single";
     const BarRow listed = build_bar_row(facts);
-    expect(listed.left.size() > 1, "one list still shows the focused workspace", __LINE__);
+    expect(listed.left.size() > 1, "single still shows the focused workspace", __LINE__);
     if (listed.left.size() > 1) {
-        expect_str(listed.left[1].text, "11", "one list prints workspace 11", __LINE__);
-        expect_int(listed.left[1].workspace_index, 11, "one list keeps the i3 number", __LINE__);
+        expect_str(listed.left[1].text, "11", "single prints workspace 11", __LINE__);
+        expect_int(listed.left[1].workspace_index, 11, "single keeps the i3 number", __LINE__);
     }
-    expect_str(desk_mode_from_screens("{\"outputs\":[]}"), "together",
-               "a snapshot without a mode is together", __LINE__);
-    expect_str(desk_mode_from_screens("{\"outputs\":[],\"mode\":\"nope\"}"), "together",
-               "an unknown mode is together", __LINE__);
-    expect_str(desk_mode_from_screens(""), "together", "an empty snapshot is together", __LINE__);
-    expect_str(desk_mode_from_screens("{\"mode\":\"together\"}"), "together",
-               "together is read from the snapshot", __LINE__);
-    expect_str(desk_mode_from_screens("{\"mode\":\"each\"}"), "each",
-               "each screen is read from the snapshot", __LINE__);
-    expect_str(desk_mode_from_screens("{\"mode\":\"list\",\"counts\":{}}"), "list",
-               "one list is read from the snapshot", __LINE__);
+    expect_str(desk_mode_from_screens("{\"outputs\":[]}"), "separate",
+               "a snapshot without a mode is separate", __LINE__);
+    expect_str(desk_mode_from_screens("{\"outputs\":[],\"mode\":\"nope\"}"), "separate",
+               "an unknown mode is separate", __LINE__);
+    expect_str(desk_mode_from_screens(""), "separate", "an empty snapshot is separate", __LINE__);
+    expect_str(desk_mode_from_screens("{\"mode\":\"together\"}"), "separate",
+               "together reads as separate", __LINE__);
+    expect_str(desk_mode_from_screens("{\"mode\":\"each\"}"), "separate",
+               "each screen reads as separate", __LINE__);
+    expect_str(desk_mode_from_screens("{\"mode\":\"list\",\"counts\":{}}"), "single",
+               "one list reads as single", __LINE__);
+    expect_str(desk_mode_from_screens("{\"mode\":\"separate\"}"), "separate",
+               "separate is read from the snapshot", __LINE__);
+    expect_str(desk_mode_from_screens("{\"mode\":\"single\"}"), "single",
+               "single is read from the snapshot", __LINE__);
     expect(bar_takes_session_signal("", "HDMI-1", false), "an empty pin takes the signal", __LINE__);
     expect(bar_takes_session_signal("HDMI-1", "HDMI-1", false),
            "the focused screen takes the signal", __LINE__);
@@ -932,6 +953,137 @@ void check_second_screen()
            "another screen leaves the signal when no screen is focused", __LINE__);
     expect(!bar_takes_session_signal("eDP-1", "HDMI-1", true),
            "a screen that is not focused leaves the signal", __LINE__);
+}
+
+void check_screen_workspaces()
+{
+    expect_str(canonical_desk_mode("each"), "separate", "each reads as separate", __LINE__);
+    expect_str(canonical_desk_mode("list"), "single", "list reads as single", __LINE__);
+    expect_str(chip_label(3, ""), "3", "a number with no name", __LINE__);
+    expect_str(chip_label(3, "Mail"), "3 Mail", "the name follows the number", __LINE__);
+
+    const std::string screens =
+        "{\"outputs\":["
+        "{\"name\":\"eDP-1\",\"primary\":false},"
+        "{\"name\":\"HDMI-1\",\"primary\":true}"
+        "],\"mode\":\"separate\"}";
+    const DeskPlace hdmi = desk_place_for_screen(screens, "HDMI-1");
+    expect_int(hdmi.base, 1, "the primary screen starts at 1", __LINE__);
+    expect_int(hdmi.count, 9, "separate lists nine workspaces", __LINE__);
+    const DeskPlace edp = desk_place_for_screen(screens, "eDP-1");
+    expect_int(edp.base, 11, "the next screen starts at 11", __LINE__);
+    expect_int(edp.count, 9, "the next screen also lists nine", __LINE__);
+
+    const std::string single_screens =
+        "{\"outputs\":["
+        "{\"name\":\"eDP-1\",\"primary\":false},"
+        "{\"name\":\"HDMI-1\",\"primary\":true}"
+        "],\"mode\":\"single\",\"split\":[5,4]}";
+    const DeskPlace single_hdmi = desk_place_for_screen(single_screens, "HDMI-1");
+    expect_int(single_hdmi.base, 1, "single starts the primary screen at 1", __LINE__);
+    expect_int(single_hdmi.count, 5, "the primary screen owns the first split count", __LINE__);
+    const DeskPlace single_edp = desk_place_for_screen(single_screens, "eDP-1");
+    expect_int(single_edp.base, 6, "the next screen starts after that count", __LINE__);
+    expect_int(single_edp.count, 4, "the next screen owns the rest", __LINE__);
+
+    expect_str(mix_hex("#cdd6f4", "#1e1e2e", 55), "#6d7187", "empty text is slightly dimmed", __LINE__);
+    expect_str(mix_hex("#89b4fa", "#1e1e2e", 30), "#6987bd", "an empty highlight is a quieter accent",
+               __LINE__);
+
+    BarFacts facts;
+    facts.theme = default_theme(1);
+    facts.i3.available = true;
+    facts.i3.mode = "default";
+    facts.screen = "eDP-1";
+    facts.desk_mode = "separate";
+    facts.desk_base = 11;
+    facts.desk_count = 9;
+    facts.desk_names[3] = "Mail";
+    I3Workspace showing;
+    showing.name = "13";
+    showing.output = "eDP-1";
+    showing.index = 13;
+    showing.visible = true;
+    showing.occupied = true;
+    facts.i3.workspaces.push_back(showing);
+    const BarRow row = build_bar_row(facts);
+    const std::vector<std::string> numbers = texts_of(row.left, "workspace");
+    expect(numbers == std::vector<std::string>{"1", "2", "3 Mail", "4", "5", "6", "7", "8", "9"},
+           "separate paints nine named stations", __LINE__);
+    expect_str(row.left[3].text, "3 Mail", "chip 3 is the named station", __LINE__);
+    expect_int(row.left[3].workspace_index, 13, "chip 3 is workspace 13", __LINE__);
+    expect_str(row.left[3].background, "#89b4fa", "an occupied visible chip keeps the accent", __LINE__);
+    expect_str(row.left[1].text, "1", "chip 1 is station 1", __LINE__);
+    expect_int(row.left[1].workspace_index, 11, "chip 1 is workspace 11", __LINE__);
+    expect_str(row.left[1].text_color, "#6d7187", "a chip whose workspace is not occupied is dimmed",
+               __LINE__);
+
+    BarFacts quiet = facts;
+    quiet.i3.workspaces[0].occupied = false;
+    const BarRow empty_show = build_bar_row(quiet);
+    expect_str(empty_show.left[3].background, "#6987bd", "a visible empty chip uses a quieter accent",
+               __LINE__);
+
+    BarFacts held = facts;
+    held.i3.workspaces.clear();
+    I3Workspace busy;
+    busy.name = "11";
+    busy.output = "eDP-1";
+    busy.index = 11;
+    busy.occupied = true;
+    held.i3.workspaces.push_back(busy);
+    const BarRow occupied = build_bar_row(held);
+    expect_str(occupied.left[1].text_color, "#cdd6f4", "an occupied chip keeps the text color", __LINE__);
+
+    BarFacts alarm_facts = facts;
+    alarm_facts.i3.workspaces.clear();
+    I3Workspace alarm;
+    alarm.name = "12";
+    alarm.output = "eDP-1";
+    alarm.index = 12;
+    alarm.urgent = true;
+    alarm_facts.i3.workspaces.push_back(alarm);
+    const BarRow urgent = build_bar_row(alarm_facts);
+    expect_str(urgent.left[2].background, "#f38ba8", "an urgent empty chip keeps the urgent color", __LINE__);
+
+    BarFacts one;
+    one.theme = default_theme(1);
+    one.i3.available = true;
+    one.i3.mode = "default";
+    one.screen = "HDMI-1";
+    one.desk_mode = "single";
+    one.desk_base = 1;
+    one.desk_count = 5;
+    const BarRow slice = build_bar_row(one);
+    const std::vector<std::string> slice_numbers = texts_of(slice.left, "workspace");
+    expect(slice_numbers == std::vector<std::string>{"1", "2", "3", "4", "5"},
+           "single paints that screen's numbers only", __LINE__);
+    one.desk_names[3] = "Mail";
+    const BarRow named = build_bar_row(one);
+    expect_str(named.left[3].text, "3 Mail", "single uses the same name for number 3", __LINE__);
+    expect_int(named.left[3].workspace_index, 3, "single chip 3 is workspace 3", __LINE__);
+
+    std::vector<I3Workspace> marked(3);
+    marked[0].index = 1;
+    marked[1].index = 2;
+    marked[1].occupied = true;
+    marked[2].index = 3;
+    const std::string tree =
+        "{\"nodes\":["
+        "{\"type\":\"workspace\",\"num\":1,\"nodes\":[{\"type\":\"con\",\"nodes\":[{\"window\":5}]}]},"
+        "{\"type\":\"workspace\",\"num\":2,\"nodes\":[{\"window\":null}]}"
+        "]}";
+    i3_mark_occupied(tree, &marked);
+    expect(marked[0].occupied, "a workspace with a window is occupied", __LINE__);
+    expect(!marked[1].occupied, "a workspace with no window is empty", __LINE__);
+    expect(!marked[2].occupied, "a workspace i3 has not created stays empty", __LINE__);
+
+    I3Workspace floating;
+    floating.index = 4;
+    std::vector<I3Workspace> floats{floating};
+    i3_mark_occupied(
+        "{\"nodes\":[{\"type\":\"workspace\",\"num\":4,\"floating_nodes\":[{\"window\":8}]}]}", &floats);
+    expect(floats[0].occupied, "a floating window occupies the workspace", __LINE__);
 }
 
 } // namespace
@@ -948,6 +1100,7 @@ int main()
     check_row();
     check_station_row();
     check_second_screen();
+    check_screen_workspaces();
     check_absent_hardware();
     if (g_failures != 0) {
         std::fprintf(stderr, "upquick: row_test %d failed\n", g_failures);

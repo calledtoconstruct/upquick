@@ -199,20 +199,131 @@ std::string weather_label(bool available, const std::string &text)
 
 namespace {
 
-int count_in(const JsonValue *counts, const std::string &name)
+int hex_digit(char c)
 {
-    if (counts == nullptr || counts->type != JsonValue::Type::Object)
-        return 10;
-    const JsonValue *value = counts->find(name);
-    if (value == nullptr || value->type != JsonValue::Type::Number)
-        return 10;
-    const int count = value->as_int(10);
-    if (count < 1 || count > 10)
-        return 10;
-    return count;
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+
+bool parse_hex_color(const std::string &color, int *red, int *green, int *blue)
+{
+    if (red == nullptr || green == nullptr || blue == nullptr || color.size() != 7 || color[0] != '#')
+        return false;
+    int bytes[3] = {};
+    for (int i = 0; i < 3; ++i) {
+        const int hi = hex_digit(color[static_cast<std::size_t>(1 + i * 2)]);
+        const int lo = hex_digit(color[static_cast<std::size_t>(2 + i * 2)]);
+        if (hi < 0 || lo < 0)
+            return false;
+        bytes[i] = hi * 16 + lo;
+    }
+    *red = bytes[0];
+    *green = bytes[1];
+    *blue = bytes[2];
+    return true;
+}
+
+int mix_channel(int from, int toward, int percent)
+{
+    return (from * (100 - percent) + toward * percent + 50) / 100;
+}
+
+// A saved split is one count per output, each at least 1, summing to 9.
+// Anything else uses the even split: base 9 / n, and the first 9 % n outputs get one extra.
+std::vector<int> single_split(const JsonValue &root, int outputs)
+{
+    std::vector<int> counts;
+    if (outputs <= 0)
+        return counts;
+    const JsonValue *split = root.find("split");
+    if (split != nullptr && split->type == JsonValue::Type::Array
+        && static_cast<int>(split->array.size()) == outputs) {
+        int sum = 0;
+        bool ok = true;
+        for (const JsonValue &item : split->array) {
+            if (item.type != JsonValue::Type::Number) {
+                ok = false;
+                break;
+            }
+            const int value = item.as_int(0);
+            if (value < 1) {
+                ok = false;
+                break;
+            }
+            sum += value;
+            counts.push_back(value);
+        }
+        if (ok && sum == 9)
+            return counts;
+        counts.clear();
+    }
+    const int base = 9 / outputs;
+    const int extra = 9 % outputs;
+    for (int i = 0; i < outputs; ++i)
+        counts.push_back(i < extra ? base + 1 : base);
+    return counts;
 }
 
 } // namespace
+
+std::string chip_label(int station, const std::string &name)
+{
+    const std::string number = std::to_string(station);
+    if (name.empty())
+        return number;
+    return number + " " + name;
+}
+
+std::string mix_hex(const std::string &color, const std::string &toward, int toward_percent)
+{
+    int red = 0;
+    int green = 0;
+    int blue = 0;
+    int to_red = 0;
+    int to_green = 0;
+    int to_blue = 0;
+    if (!parse_hex_color(color, &red, &green, &blue) || !parse_hex_color(toward, &to_red, &to_green, &to_blue))
+        return color;
+    if (toward_percent < 0)
+        toward_percent = 0;
+    if (toward_percent > 100)
+        toward_percent = 100;
+    const int mixed_red = mix_channel(red, to_red, toward_percent);
+    const int mixed_green = mix_channel(green, to_green, toward_percent);
+    const int mixed_blue = mix_channel(blue, to_blue, toward_percent);
+    const char *digits = "0123456789abcdef";
+    std::string out = "#";
+    const int channels[] = {mixed_red, mixed_green, mixed_blue};
+    for (int channel : channels) {
+        out.push_back(digits[(channel >> 4) & 0xf]);
+        out.push_back(digits[channel & 0xf]);
+    }
+    return out;
+}
+
+void desk_names_from_screens(const std::string &screens, std::string names[10])
+{
+    if (names == nullptr)
+        return;
+    for (int i = 0; i < 10; ++i)
+        names[i].clear();
+    JsonValue root;
+    if (!json_parse(screens, &root) || root.type != JsonValue::Type::Object)
+        return;
+    const JsonValue *map = root.find("names");
+    if (map == nullptr || map->type != JsonValue::Type::Object)
+        return;
+    for (int station = 1; station <= 9; ++station) {
+        const JsonValue *value = map->find(std::string(1, static_cast<char>('0' + station)));
+        if (value != nullptr && value->type == JsonValue::Type::String)
+            names[station] = value->text;
+    }
+}
 
 DeskPlace desk_place_for_screen(const std::string &screens, const std::string &screen)
 {
@@ -228,11 +339,9 @@ DeskPlace desk_place_for_screen(const std::string &screens, const std::string &s
     struct Output {
         std::string name;
         bool primary = false;
-        int count = 10;
     };
     std::vector<Output> primary;
     std::vector<Output> rest;
-    const JsonValue *counts = root.find("counts");
     for (const JsonValue &item : list->array) {
         if (item.type != JsonValue::Type::Object)
             continue;
@@ -241,7 +350,6 @@ DeskPlace desk_place_for_screen(const std::string &screens, const std::string &s
             continue;
         Output output;
         output.name = name->text;
-        output.count = count_in(counts, output.name);
         if (const JsonValue *flag = item.find("primary"))
             output.primary = flag->as_bool(false);
         if (output.primary)
@@ -251,16 +359,21 @@ DeskPlace desk_place_for_screen(const std::string &screens, const std::string &s
     }
     primary.insert(primary.end(), rest.begin(), rest.end());
     const std::string mode = desk_mode_from_screens(screens);
+    const int outputs = static_cast<int>(primary.size());
+    const std::vector<int> split = mode == "single" ? single_split(root, outputs) : std::vector<int>{};
     int start = 1;
-    for (int index = 0; index < static_cast<int>(primary.size()); ++index) {
+    for (int index = 0; index < outputs; ++index) {
         const Output &output = primary[static_cast<std::size_t>(index)];
+        const int count = mode == "single"
+            ? (index < static_cast<int>(split.size()) ? split[static_cast<std::size_t>(index)] : 0)
+            : 9;
         if (output.name == screen) {
-            place.count = output.count;
-            place.base = mode == "list" ? start : index * 10 + 1;
+            place.count = count;
+            place.base = mode == "single" ? start : index * 10 + 1;
             return place;
         }
-        if (mode == "list")
-            start += output.count;
+        if (mode == "single")
+            start += count;
     }
     return place;
 }
@@ -269,13 +382,11 @@ std::string desk_mode_from_screens(const std::string &screens)
 {
     JsonValue root;
     if (!json_parse(screens, &root) || root.type != JsonValue::Type::Object)
-        return "together";
+        return canonical_desk_mode("");
     const JsonValue *mode = root.find("mode");
     if (mode == nullptr || mode->type != JsonValue::Type::String)
-        return "together";
-    if (mode->text == "together" || mode->text == "each" || mode->text == "list")
-        return mode->text;
-    return "together";
+        return canonical_desk_mode("");
+    return canonical_desk_mode(mode->text);
 }
 
 bool bar_takes_session_signal(const std::string &pin, const std::string &focused_output, bool holds_primary)
@@ -359,37 +470,48 @@ BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plug
                 focused_output = workspace.output;
             }
         }
-        const int span = facts.desk_base > 0 && !facts.screen.empty()
-            ? (facts.desk_count >= 1 && facts.desk_count <= 10 ? facts.desk_count : 10)
-            : 0;
+        const bool pinned = facts.desk_base > 0 && !facts.screen.empty();
+        int span = facts.desk_count;
+        if (span < 0 || span > 9)
+            span = 9;
+        const std::string painted = canonical_desk_mode(facts.desk_mode);
         auto add_chip = [&](int index, const I3Workspace *workspace) {
             ModuleView module;
             module.id = "workspace";
-            const int local = facts.desk_mode == "list" || index <= 10
-                ? index
-                : ((index - 1) % 10) + 1;
-            module.text = std::to_string(local);
+            const int station = ((index - 1) % 10) + 1;
+            const int shown = painted == "single" ? index : station;
+            std::string name;
+            if (station >= 1 && station <= 9)
+                name = facts.desk_names[station];
+            module.text = chip_label(shown, name);
             module.workspace_index = index;
             const bool focused = workspace != nullptr && workspace->focused;
             const bool visible = workspace != nullptr && workspace->visible;
             const bool urgent = workspace != nullptr && workspace->urgent;
+            const bool occupied = workspace != nullptr && workspace->occupied;
             const std::string output = workspace == nullptr ? std::string() : workspace->output;
             module.workspace_name = workspace == nullptr || workspace->name.empty()
                 ? std::to_string(index)
                 : workspace->name;
             const bool other_screen = visible && (!any_focused || output != focused_output);
-            if (focused || other_screen) {
+            const bool showing = focused || other_screen;
+            if (showing && occupied) {
                 module.background = row.accent;
+                module.text_color = row.background;
+            } else if (showing && !urgent) {
+                module.background = mix_hex(row.accent, row.background, 30);
                 module.text_color = row.background;
             } else if (urgent) {
                 module.background = row.urgent;
                 module.text_color = row.background;
-            } else {
+            } else if (occupied) {
                 module.text_color = row.foreground;
+            } else {
+                module.text_color = mix_hex(row.foreground, row.background, 55);
             }
             row.left.push_back(module);
         };
-        if (span > 0) {
+        if (pinned) {
             for (int step = 0; step < span; ++step) {
                 const int index = facts.desk_base + step;
                 const I3Workspace *workspace = nullptr;

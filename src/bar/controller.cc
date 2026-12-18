@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <chrono>
 #include <fstream>
+#include <iterator>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -414,6 +415,7 @@ void DockController::publish()
     facts.weather_text = weather_.text;
     facts.screen = pin_;
     facts.desk_mode = desk_mode_from_screens(screens_cache_);
+    desk_names_from_screens(screens_cache_, facts.desk_names);
     const DeskPlace place = desk_place_for_screen(screens_cache_, pin_);
     facts.desk_base = place.base;
     facts.desk_count = place.count;
@@ -549,34 +551,35 @@ void DockController::hold_primary_lock()
 
 namespace {
 
-std::string saved_desk_mode()
+std::string desk_file(const char *name)
 {
     const char *xdg = std::getenv("XDG_CONFIG_HOME");
     std::string path;
     if (xdg != nullptr && xdg[0] != '\0')
-        path = std::string(xdg) + "/up/desk-mode";
+        path = std::string(xdg) + "/up/" + name;
     else {
         const std::string home = passwd_home();
         if (home.empty())
-            return "together";
-        path = home + "/.config/up/desk-mode";
+            return {};
+        path = home + "/.config/up/" + name;
     }
     std::ifstream in(path);
-    std::string mode;
-    if (in)
-        std::getline(in, mode);
-    while (!mode.empty() && (mode.back() == '\n' || mode.back() == '\r' || mode.back() == ' '))
-        mode.pop_back();
-    if (mode == "together" || mode == "each" || mode == "list")
-        return mode;
-    return "together";
+    if (!in)
+        return {};
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+// Mode, split, and names. A change to any of them refreshes the screens snapshot.
+std::string saved_desk_stamp()
+{
+    return desk_file("desk-mode") + "\n" + desk_file("desk-split") + "\n" + desk_file("desk-names");
 }
 
 } // namespace
 
 void DockController::poll_inputs()
 {
-    const std::string mode = saved_desk_mode();
+    const std::string mode = saved_desk_stamp();
     if (!desk_mode_loaded_ || mode != desk_mode_text_) {
         desk_mode_loaded_ = true;
         desk_mode_text_ = mode;

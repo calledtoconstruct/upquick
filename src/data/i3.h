@@ -14,6 +14,8 @@ struct I3Workspace {
     bool focused = false;
     bool visible = false;
     bool urgent = false;
+    // False until the tree marks a descendant with a positive X window.
+    bool occupied = false;
 };
 
 struct I3Snapshot {
@@ -34,8 +36,13 @@ std::string i3_json(const I3Snapshot &snapshot);
 bool i3_parse_workspaces(const std::string &payload, std::vector<I3Workspace> *workspaces);
 bool i3_parse_string_field(const std::string &payload, const char *key, std::string *value);
 
-// Exact subscribe body. Window events carry fullscreen only; they are not snapshot fields.
+// Exact subscribe body. Window events still update fullscreen ids.
+// new, close, and move also refresh the tree so occupied chips can change.
 std::string i3_subscribe_payload();
+
+// Sets occupied where a workspace has a descendant with a positive window number.
+// A workspace the tree does not contain stays empty. A tree that does not parse leaves the flags alone.
+void i3_mark_occupied(const std::string &tree, std::vector<I3Workspace> *workspaces);
 
 // Updates *ids from one window payload. Returns true when emptiness changes.
 // "fullscreen_mode" 0 erases that container id. Any other value inserts it.

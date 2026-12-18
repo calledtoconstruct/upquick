@@ -188,6 +188,87 @@ bool i3_parse_workspaces(const std::string &payload, std::vector<I3Workspace> *w
     return true;
 }
 
+namespace {
+
+bool positive_window(const JsonValue &node)
+{
+    if (node.type != JsonValue::Type::Object)
+        return false;
+    const JsonValue *window = node.find("window");
+    return window != nullptr && window->type == JsonValue::Type::Number && std::isfinite(window->number)
+        && window->number > 0;
+}
+
+bool subtree_has_window(const JsonValue &node)
+{
+    if (node.type != JsonValue::Type::Object)
+        return false;
+    if (positive_window(node))
+        return true;
+    const char *lists[] = {"nodes", "floating_nodes"};
+    for (const char *key : lists) {
+        const JsonValue *list = node.find(key);
+        if (list == nullptr || list->type != JsonValue::Type::Array)
+            continue;
+        for (const JsonValue &child : list->array) {
+            if (subtree_has_window(child))
+                return true;
+        }
+    }
+    return false;
+}
+
+void mark_workspace_nodes(const JsonValue &node, std::vector<I3Workspace> *workspaces)
+{
+    if (node.type != JsonValue::Type::Object || workspaces == nullptr)
+        return;
+    const JsonValue *type = node.find("type");
+    if (type != nullptr && type->type == JsonValue::Type::String && type->text == "workspace") {
+        const JsonValue *num = node.find("num");
+        if (num != nullptr && num->type == JsonValue::Type::Number) {
+            const int index = num->as_int(0);
+            const bool occupied = subtree_has_window(node);
+            for (I3Workspace &workspace : *workspaces) {
+                if (workspace.index == index)
+                    workspace.occupied = occupied;
+            }
+        }
+    }
+    const char *lists[] = {"nodes", "floating_nodes"};
+    for (const char *key : lists) {
+        const JsonValue *list = node.find(key);
+        if (list == nullptr || list->type != JsonValue::Type::Array)
+            continue;
+        for (const JsonValue &child : list->array)
+            mark_workspace_nodes(child, workspaces);
+    }
+}
+
+bool window_needs_tree(const std::string &payload)
+{
+    JsonValue root;
+    if (!json_parse(payload, &root) || root.type != JsonValue::Type::Object)
+        return false;
+    const JsonValue *change = root.find("change");
+    if (change == nullptr || change->type != JsonValue::Type::String)
+        return false;
+    return change->text == "new" || change->text == "close" || change->text == "move";
+}
+
+} // namespace
+
+void i3_mark_occupied(const std::string &tree, std::vector<I3Workspace> *workspaces)
+{
+    if (workspaces == nullptr)
+        return;
+    JsonValue root;
+    if (!json_parse(tree, &root))
+        return;
+    for (I3Workspace &workspace : *workspaces)
+        workspace.occupied = false;
+    mark_workspace_nodes(root, workspaces);
+}
+
 bool i3_parse_string_field(const std::string &payload, const char *key, std::string *value)
 {
     if (key == nullptr || value == nullptr)
@@ -405,9 +486,19 @@ void I3Client::handle(std::uint32_t type, const std::string &payload)
     const bool event = (type & kEventBit) != 0;
     const std::uint32_t kind = type & 0x7fffffffu;
     if (event && kind == kWindowEvent) {
-        if (!i3_window_fullscreen_ids(payload, &fullscreen_ids_))
+        const bool refresh_tree = window_needs_tree(payload);
+        const bool fullscreen_changed = i3_window_fullscreen_ids(payload, &fullscreen_ids_);
+        if (refresh_tree)
+            send_all(i3_encode(kGetTree, ""));
+        if (!fullscreen_changed)
             return;
         ++generation_;
+        return;
+    }
+    if (!event && kind == kGetTree) {
+        i3_mark_occupied(payload, &workspaces_);
+        if (phase_ == I3Phase::Up)
+            ++generation_;
         return;
     }
     if (kind == kGetWorkspaces) {
@@ -418,6 +509,7 @@ void I3Client::handle(std::uint32_t type, const std::string &payload)
         phase_ = I3Phase::Up;
         ever_up_ = true;
         ++generation_;
+        send_all(i3_encode(kGetTree, ""));
         return;
     }
     if (kind == kGetBindingState) {

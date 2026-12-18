@@ -60,23 +60,40 @@ struct BarFacts {
     std::string weather_text;
     // The screen this bar is pinned to. Empty keeps the focused screen's chips.
     std::string screen;
-    // Desk mode from the screens snapshot. list paints the i3 number.
-    // Empty and every other mode paint the station digit.
+    // separate or single. list paints as single. together, each, empty, and unknown paint as separate.
     std::string desk_mode;
+    // Stations 1 through 9. Index 0 is unused. The same name is used on every screen.
+    std::string desk_names[10];
     // First i3 number for this pinned screen, and how many stations it owns.
     // base 0 keeps the row to workspaces i3 has already created.
     int desk_base = 0;
-    int desk_count = 10;
+    int desk_count = 9;
 };
 
-// Primary outputs come first. Together and Each use index * 10 + 1.
-// One list uses the running total of each screen's count. A missing count is 10.
+// Primary outputs come first. Separate uses index * 10 + 1 and count 9.
+// Single uses that output's split count, starting after the earlier outputs.
 struct DeskPlace {
     int base = 0;
-    int count = 10;
+    int count = 9;
 };
 
 DeskPlace desk_place_for_screen(const std::string &screens, const std::string &screen);
+
+// separate, or single when the text is single or the old list mode.
+// together, each, empty, and unknown stay separate.
+inline std::string canonical_desk_mode(const std::string &saved)
+{
+    if (saved == "single" || saved == "list")
+        return "single";
+    return "separate";
+}
+
+// "3", or "3 Mail" when the name is not empty.
+std::string chip_label(int station, const std::string &name);
+// Blends each channel of color toward the other color. Rounds half up.
+std::string mix_hex(const std::string &color, const std::string &toward, int toward_percent);
+// Copies names for stations 1 through 9 from the screens snapshot. Index 0 stays empty.
+void desk_names_from_screens(const std::string &screens, std::string names[10]);
 
 struct ClickResult {
     bool command = false;
@@ -117,7 +134,7 @@ std::vector<std::string> resolve_plugin_order(const std::vector<std::string> &re
 std::vector<std::string> plugin_order_from_paths(const std::string &user_path,
                                                  const std::string &system_path);
 std::vector<std::string> load_plugin_order();
-// together, each, or list. A missing or unknown mode is together.
+// separate or single. together, each, empty, and unknown read as separate. list reads as single.
 std::string desk_mode_from_screens(const std::string &screens);
 // An empty pin takes the menu and pick files. A pin on the focused output takes them.
 // When that output is empty, only the bar holding the unsuffixed lock takes them.
