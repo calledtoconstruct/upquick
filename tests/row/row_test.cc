@@ -670,6 +670,27 @@ void check_row()
     wrapped[0].focused = true;
     wrapped[2].focused = false;
     expect_str(workspace_scroll_name(wrapped, 1), "1", "wrap from 10 to 1", __LINE__);
+    std::vector<I3Workspace> other_screen(3);
+    other_screen[0].name = "11";
+    other_screen[0].output = "HDMI-1";
+    other_screen[0].index = 11;
+    other_screen[0].visible = true;
+    other_screen[1].name = "12";
+    other_screen[1].output = "HDMI-1";
+    other_screen[1].index = 12;
+    other_screen[2].name = "13";
+    other_screen[2].output = "HDMI-1";
+    other_screen[2].index = 13;
+    expect_int(workspace_scroll_index(other_screen, 1), 12,
+               "a wheel on the other screen steps from the visible workspace", __LINE__);
+    expect_str(workspace_scroll_name(other_screen, 1), "12",
+               "the other screen's wheel names that next workspace", __LINE__);
+    std::vector<I3Workspace> unseen = other_screen;
+    unseen[0].visible = false;
+    expect_int(workspace_scroll_index(unseen, 1), 11,
+               "no visible workspace still starts at the first", __LINE__);
+    expect_int(workspace_scroll_index(unseen, -1), 13,
+               "no visible workspace still ends at the last", __LINE__);
     expect_str(workspace_command("1"), "workspace \"1\"", "workspace command", __LINE__);
     expect_str(workspace_command("a\"b"), "workspace \"a\\\"b\"", "quoted workspace name", __LINE__);
 
@@ -822,13 +843,49 @@ void check_second_screen()
     const std::vector<std::string> pinned_names = texts_of(pinned.left, "workspace");
     expect(pinned_names == std::vector<std::string>{"1"}, "a bar pinned to the first screen stays there",
            __LINE__);
-    if (pinned.left.size() > 1)
+    if (pinned.left.size() > 1) {
         expect_str(pinned.left[1].workspace_name, "1", "the pinned bar names workspace 1", __LINE__);
+        expect_str(pinned.left[1].background, "#89b4fa",
+                   "a visible workspace on the other screen uses the row accent", __LINE__);
+    }
     expect(row.left.size() > 1, "the focused workspace is on the bar", __LINE__);
     if (row.left.size() > 1) {
         expect_str(row.left[1].text, "1", "workspace 11 reads as 1", __LINE__);
         expect_str(row.left[1].workspace_name, "11", "the chip still names workspace 11", __LINE__);
+        expect_int(row.left[1].workspace_index, 11, "the chip keeps workspace 11", __LINE__);
     }
+    facts.screen.clear();
+    facts.desk_mode = "each";
+    const BarRow each_mode = build_bar_row(facts);
+    if (each_mode.left.size() > 1)
+        expect_str(each_mode.left[1].text, "1", "each screen keeps the station digit", __LINE__);
+    facts.desk_mode = "list";
+    const BarRow listed = build_bar_row(facts);
+    expect(listed.left.size() > 1, "one list still shows the focused workspace", __LINE__);
+    if (listed.left.size() > 1) {
+        expect_str(listed.left[1].text, "11", "one list prints workspace 11", __LINE__);
+        expect_int(listed.left[1].workspace_index, 11, "one list keeps the i3 number", __LINE__);
+    }
+    expect_str(desk_mode_from_screens("{\"outputs\":[]}"), "together",
+               "a snapshot without a mode is together", __LINE__);
+    expect_str(desk_mode_from_screens("{\"outputs\":[],\"mode\":\"nope\"}"), "together",
+               "an unknown mode is together", __LINE__);
+    expect_str(desk_mode_from_screens(""), "together", "an empty snapshot is together", __LINE__);
+    expect_str(desk_mode_from_screens("{\"mode\":\"together\"}"), "together",
+               "together is read from the snapshot", __LINE__);
+    expect_str(desk_mode_from_screens("{\"mode\":\"each\"}"), "each",
+               "each screen is read from the snapshot", __LINE__);
+    expect_str(desk_mode_from_screens("{\"mode\":\"list\",\"counts\":{}}"), "list",
+               "one list is read from the snapshot", __LINE__);
+    expect(bar_takes_session_signal("", "HDMI-1", false), "an empty pin takes the signal", __LINE__);
+    expect(bar_takes_session_signal("HDMI-1", "HDMI-1", false),
+           "the focused screen takes the signal", __LINE__);
+    expect(bar_takes_session_signal("eDP-1", "", true),
+           "the primary holder takes the signal when no screen is focused", __LINE__);
+    expect(!bar_takes_session_signal("eDP-1", "", false),
+           "another screen leaves the signal when no screen is focused", __LINE__);
+    expect(!bar_takes_session_signal("eDP-1", "HDMI-1", true),
+           "a screen that is not focused leaves the signal", __LINE__);
 }
 
 } // namespace

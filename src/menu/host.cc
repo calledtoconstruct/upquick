@@ -140,6 +140,14 @@ void DockController::refresh_menu_cache()
 
 void DockController::poll_signals()
 {
+    hold_primary_lock();
+    std::string focused_output;
+    for (const I3Workspace &workspace : i3_snapshot_.workspaces) {
+        if (workspace.focused)
+            focused_output = workspace.output;
+    }
+    if (!bar_takes_session_signal(pin_, focused_output, primary_held_))
+        return;
     std::string page;
     if (upquick_take_runtime("menu", &page))
         open_page(trimmed_line(page));

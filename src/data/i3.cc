@@ -218,19 +218,29 @@ bool workspace_scroll_choice(const std::vector<I3Workspace> &workspaces, int dir
     if (workspaces.empty() || direction == 0 || chosen == nullptr)
         return false;
     const std::vector<I3Workspace> ordered = workspaces_by_index(workspaces);
-    int focused = -1;
+    int anchor = -1;
     for (int i = 0; i < static_cast<int>(ordered.size()); ++i) {
         if (ordered[static_cast<std::size_t>(i)].focused)
-            focused = i;
+            anchor = i;
+    }
+    // A pinned bar's list has no focused row when the keyboard is on the other screen.
+    // Step from the workspace that screen is showing.
+    if (anchor < 0) {
+        for (int i = 0; i < static_cast<int>(ordered.size()); ++i) {
+            if (!ordered[static_cast<std::size_t>(i)].visible)
+                continue;
+            anchor = i;
+            break;
+        }
     }
     int next = 0;
     const int count = static_cast<int>(ordered.size());
-    if (focused < 0)
+    if (anchor < 0)
         next = direction > 0 ? 0 : count - 1;
     else if (direction > 0)
-        next = (focused + 1) % count;
+        next = (anchor + 1) % count;
     else
-        next = (focused - 1 + count) % count;
+        next = (anchor - 1 + count) % count;
     *chosen = ordered[static_cast<std::size_t>(next)];
     return true;
 }

@@ -60,6 +60,9 @@ struct BarFacts {
     std::string weather_text;
     // The screen this bar is pinned to. Empty keeps the focused screen's chips.
     std::string screen;
+    // Desk mode from the screens snapshot. list paints the i3 number.
+    // Empty and every other mode paint the station digit.
+    std::string desk_mode;
 };
 
 struct ClickResult {
@@ -101,6 +104,11 @@ std::vector<std::string> resolve_plugin_order(const std::vector<std::string> &re
 std::vector<std::string> plugin_order_from_paths(const std::string &user_path,
                                                  const std::string &system_path);
 std::vector<std::string> load_plugin_order();
+// together, each, or list. A missing or unknown mode is together.
+std::string desk_mode_from_screens(const std::string &screens);
+// An empty pin takes the menu and pick files. A pin on the focused output takes them.
+// When that output is empty, only the bar holding the unsuffixed lock takes them.
+bool bar_takes_session_signal(const std::string &pin, const std::string &focused_output, bool holds_primary);
 BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plugin_order = {});
 ClickResult module_click(const std::string &id);
 PressResult module_press(const std::string &id, bool slot_loaded = false);

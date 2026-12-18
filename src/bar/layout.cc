@@ -1,5 +1,7 @@
 #include "bar/layout.h"
 
+#include "data/json.h"
+
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
@@ -195,6 +197,30 @@ std::string weather_label(bool available, const std::string &text)
     return text;
 }
 
+std::string desk_mode_from_screens(const std::string &screens)
+{
+    JsonValue root;
+    if (!json_parse(screens, &root) || root.type != JsonValue::Type::Object)
+        return "together";
+    const JsonValue *mode = root.find("mode");
+    if (mode == nullptr || mode->type != JsonValue::Type::String)
+        return "together";
+    if (mode->text == "together" || mode->text == "each" || mode->text == "list")
+        return mode->text;
+    return "together";
+}
+
+bool bar_takes_session_signal(const std::string &pin, const std::string &focused_output, bool holds_primary)
+{
+    if (pin.empty())
+        return true;
+    if (!focused_output.empty() && pin == focused_output)
+        return true;
+    if (focused_output.empty())
+        return holds_primary;
+    return false;
+}
+
 ClickResult module_click(const std::string &id)
 {
     ClickResult result;
@@ -255,12 +281,15 @@ BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plug
     if (facts.i3.available) {
         const std::vector<I3Workspace> ordered = workspaces_by_index(facts.i3.workspaces);
         bool second = false;
+        bool any_focused = false;
         std::string focused_output;
         for (const I3Workspace &workspace : ordered) {
             if (workspace.index > 10)
                 second = true;
-            if (workspace.focused)
+            if (workspace.focused) {
+                any_focused = true;
                 focused_output = workspace.output;
+            }
         }
         for (const I3Workspace &workspace : ordered) {
             if (!facts.screen.empty()) {
@@ -271,11 +300,15 @@ BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plug
             }
             ModuleView module;
             module.id = "workspace";
-            const int local = workspace.index > 10 ? ((workspace.index - 1) % 10) + 1 : workspace.index;
+            const int local = facts.desk_mode == "list" || workspace.index <= 10
+                ? workspace.index
+                : ((workspace.index - 1) % 10) + 1;
             module.text = std::to_string(local);
             module.workspace_name = workspace.name;
             module.workspace_index = workspace.index;
-            if (workspace.focused) {
+            const bool other_screen =
+                workspace.visible && (!any_focused || workspace.output != focused_output);
+            if (workspace.focused || other_screen) {
                 module.background = row.accent;
                 module.text_color = row.background;
             } else if (workspace.urgent) {

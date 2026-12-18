@@ -2,6 +2,7 @@
 
 #include "bar/layout.h"
 #include "data/actions.h"
+#include "lock.h"
 #include "menu/arc.h"
 #include "data/weather.h"
 #include "data/zones.h"
@@ -89,6 +90,8 @@ private:
     void refresh_screens();
     void refresh_bluetooth();
     void poll_signals();
+    // The unsuffixed lock. Later polls try again after the holder exits.
+    void hold_primary_lock();
     void show_menu_realm(const std::string &slot);
     void close_menu();
     void on_menu_key(const std::string &key);
@@ -107,6 +110,8 @@ private:
     UpQuickSurface *surface_ = nullptr;
     std::string pin_;
     int pin_child_ = -1;
+    ProcessLock primary_lock_;
+    bool primary_held_ = false;
     bool have_output_ = false;
     bool saw_no_output_ = false;
     bool applying_ = false;

@@ -283,6 +283,7 @@ DockController::DockController(UpQuickBar *bar)
     : bar_(bar)
     , pulse_(new PulseVolume)
 {
+    hold_primary_lock();
     posts_ = new QObject;
     pointer_ = new CardPointerFilter(this);
     weather_ = weather_pending(0);
@@ -411,6 +412,7 @@ void DockController::publish()
     facts.weather_available = weather_.available;
     facts.weather_text = weather_.text;
     facts.screen = pin_;
+    facts.desk_mode = desk_mode_from_screens(screens_cache_);
     const BarRow row = build_bar_row(facts, load_plugin_order());
     bar_->set_row(row);
     if (surface_ != nullptr)
@@ -529,6 +531,14 @@ void DockController::note_i3()
     }
     if (i3_.phase() == I3Phase::Down)
         i3_snapshot_ = i3_down(++i3_seq_);
+}
+
+void DockController::hold_primary_lock()
+{
+    if (primary_held_)
+        return;
+    if (primary_lock_.acquire_primary())
+        primary_held_ = true;
 }
 
 void DockController::poll_inputs()
