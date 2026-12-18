@@ -255,6 +255,30 @@ bool window_needs_tree(const std::string &payload)
     return change->text == "new" || change->text == "close" || change->text == "move";
 }
 
+// A fresh workspace list starts unoccupied. Keep the previous marks until the tree reply replaces them.
+void keep_occupied(const std::vector<I3Workspace> &previous, std::vector<I3Workspace> *next)
+{
+    if (next == nullptr)
+        return;
+    for (I3Workspace &workspace : *next) {
+        for (const I3Workspace &prior : previous) {
+            if (prior.index != workspace.index || !prior.occupied)
+                continue;
+            workspace.occupied = true;
+            break;
+        }
+    }
+}
+
+bool any_occupied(const std::vector<I3Workspace> &workspaces)
+{
+    for (const I3Workspace &workspace : workspaces) {
+        if (workspace.occupied)
+            return true;
+    }
+    return false;
+}
+
 } // namespace
 
 void i3_mark_occupied(const std::string &tree, std::vector<I3Workspace> *workspaces)
@@ -497,19 +521,27 @@ void I3Client::handle(std::uint32_t type, const std::string &payload)
     }
     if (!event && kind == kGetTree) {
         i3_mark_occupied(payload, &workspaces_);
-        if (phase_ == I3Phase::Up)
-            ++generation_;
+        if (!ever_up_)
+            return;
+        phase_ = I3Phase::Up;
+        ++generation_;
         return;
     }
     if (kind == kGetWorkspaces) {
         std::vector<I3Workspace> workspaces;
         if (!i3_parse_workspaces(payload, &workspaces))
             return;
+        // The tree reply cannot be read in this turn. Carried marks stop the gap from painting
+        // every chip empty. A list that is still all empty waits for the tree, unless that send failed.
+        keep_occupied(workspaces_, &workspaces);
+        const bool tree_sent = send_all(i3_encode(kGetTree, ""));
+        const bool held = any_occupied(workspaces);
         workspaces_ = std::move(workspaces);
-        phase_ = I3Phase::Up;
         ever_up_ = true;
-        ++generation_;
-        send_all(i3_encode(kGetTree, ""));
+        if (!tree_sent || held) {
+            phase_ = I3Phase::Up;
+            ++generation_;
+        }
         return;
     }
     if (kind == kGetBindingState) {
