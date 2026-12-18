@@ -441,11 +441,9 @@ function remember(target) {
     return;
   if (target.action === "select")
     selected = target.detail;
-  else if (target.action === "workspace-mode") {
+  else if (target.action === "workspace-mode")
     mode = target.detail;
-    stagedMode = true;
-    pending = true;
-  } else if (target.action === "workspace-count") {
+  else if (target.action === "workspace-count") {
     var name = target.detail.split(" ")[0];
     var next = countOf(name);
     if (target.detail.charAt(target.detail.length - 1) === "+")
@@ -503,7 +501,7 @@ function ask(target) {
     return;
   }
   var deferred = target.action === "monitor-place" || target.action === "monitor-role"
-    || target.action === "workspace-mode" || target.action === "workspace-count";
+    || target.action === "workspace-count";
   remember(target);
   if (!deferred && target.action !== "select") {
     try {

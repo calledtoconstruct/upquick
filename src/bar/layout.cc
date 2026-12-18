@@ -197,6 +197,74 @@ std::string weather_label(bool available, const std::string &text)
     return text;
 }
 
+namespace {
+
+int count_in(const JsonValue *counts, const std::string &name)
+{
+    if (counts == nullptr || counts->type != JsonValue::Type::Object)
+        return 10;
+    const JsonValue *value = counts->find(name);
+    if (value == nullptr || value->type != JsonValue::Type::Number)
+        return 10;
+    const int count = value->as_int(10);
+    if (count < 1 || count > 10)
+        return 10;
+    return count;
+}
+
+} // namespace
+
+DeskPlace desk_place_for_screen(const std::string &screens, const std::string &screen)
+{
+    DeskPlace place;
+    if (screen.empty())
+        return place;
+    JsonValue root;
+    if (!json_parse(screens, &root) || root.type != JsonValue::Type::Object)
+        return place;
+    const JsonValue *list = root.find("outputs");
+    if (list == nullptr || list->type != JsonValue::Type::Array)
+        return place;
+    struct Output {
+        std::string name;
+        bool primary = false;
+        int count = 10;
+    };
+    std::vector<Output> primary;
+    std::vector<Output> rest;
+    const JsonValue *counts = root.find("counts");
+    for (const JsonValue &item : list->array) {
+        if (item.type != JsonValue::Type::Object)
+            continue;
+        const JsonValue *name = item.find("name");
+        if (name == nullptr || name->type != JsonValue::Type::String || name->text.empty())
+            continue;
+        Output output;
+        output.name = name->text;
+        output.count = count_in(counts, output.name);
+        if (const JsonValue *flag = item.find("primary"))
+            output.primary = flag->as_bool(false);
+        if (output.primary)
+            primary.push_back(std::move(output));
+        else
+            rest.push_back(std::move(output));
+    }
+    primary.insert(primary.end(), rest.begin(), rest.end());
+    const std::string mode = desk_mode_from_screens(screens);
+    int start = 1;
+    for (int index = 0; index < static_cast<int>(primary.size()); ++index) {
+        const Output &output = primary[static_cast<std::size_t>(index)];
+        if (output.name == screen) {
+            place.count = output.count;
+            place.base = mode == "list" ? start : index * 10 + 1;
+            return place;
+        }
+        if (mode == "list")
+            start += output.count;
+    }
+    return place;
+}
+
 std::string desk_mode_from_screens(const std::string &screens)
 {
     JsonValue root;
@@ -291,33 +359,58 @@ BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plug
                 focused_output = workspace.output;
             }
         }
-        for (const I3Workspace &workspace : ordered) {
-            if (!facts.screen.empty()) {
-                if (workspace.output != facts.screen)
-                    continue;
-            } else if (second && !focused_output.empty() && workspace.output != focused_output) {
-                continue;
-            }
+        const int span = facts.desk_base > 0 && !facts.screen.empty()
+            ? (facts.desk_count >= 1 && facts.desk_count <= 10 ? facts.desk_count : 10)
+            : 0;
+        auto add_chip = [&](int index, const I3Workspace *workspace) {
             ModuleView module;
             module.id = "workspace";
-            const int local = facts.desk_mode == "list" || workspace.index <= 10
-                ? workspace.index
-                : ((workspace.index - 1) % 10) + 1;
+            const int local = facts.desk_mode == "list" || index <= 10
+                ? index
+                : ((index - 1) % 10) + 1;
             module.text = std::to_string(local);
-            module.workspace_name = workspace.name;
-            module.workspace_index = workspace.index;
-            const bool other_screen =
-                workspace.visible && (!any_focused || workspace.output != focused_output);
-            if (workspace.focused || other_screen) {
+            module.workspace_index = index;
+            const bool focused = workspace != nullptr && workspace->focused;
+            const bool visible = workspace != nullptr && workspace->visible;
+            const bool urgent = workspace != nullptr && workspace->urgent;
+            const std::string output = workspace == nullptr ? std::string() : workspace->output;
+            module.workspace_name = workspace == nullptr || workspace->name.empty()
+                ? std::to_string(index)
+                : workspace->name;
+            const bool other_screen = visible && (!any_focused || output != focused_output);
+            if (focused || other_screen) {
                 module.background = row.accent;
                 module.text_color = row.background;
-            } else if (workspace.urgent) {
+            } else if (urgent) {
                 module.background = row.urgent;
                 module.text_color = row.background;
             } else {
                 module.text_color = row.foreground;
             }
             row.left.push_back(module);
+        };
+        if (span > 0) {
+            for (int step = 0; step < span; ++step) {
+                const int index = facts.desk_base + step;
+                const I3Workspace *workspace = nullptr;
+                for (const I3Workspace &candidate : ordered) {
+                    if (candidate.index == index && candidate.output == facts.screen) {
+                        workspace = &candidate;
+                        break;
+                    }
+                }
+                add_chip(index, workspace);
+            }
+        } else {
+            for (const I3Workspace &workspace : ordered) {
+                if (!facts.screen.empty()) {
+                    if (workspace.output != facts.screen)
+                        continue;
+                } else if (second && !focused_output.empty() && workspace.output != focused_output) {
+                    continue;
+                }
+                add_chip(workspace.index, &workspace);
+            }
         }
         if (!facts.i3.mode.empty() && facts.i3.mode != "default") {
             ModuleView mode;

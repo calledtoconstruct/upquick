@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <fstream>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -413,6 +414,11 @@ void DockController::publish()
     facts.weather_text = weather_.text;
     facts.screen = pin_;
     facts.desk_mode = desk_mode_from_screens(screens_cache_);
+    const DeskPlace place = desk_place_for_screen(screens_cache_, pin_);
+    facts.desk_base = place.base;
+    facts.desk_count = place.count;
+    desk_base_ = place.base;
+    desk_count_ = place.count;
     const BarRow row = build_bar_row(facts, load_plugin_order());
     bar_->set_row(row);
     if (surface_ != nullptr)
@@ -541,8 +547,42 @@ void DockController::hold_primary_lock()
         primary_held_ = true;
 }
 
+namespace {
+
+std::string saved_desk_mode()
+{
+    const char *xdg = std::getenv("XDG_CONFIG_HOME");
+    std::string path;
+    if (xdg != nullptr && xdg[0] != '\0')
+        path = std::string(xdg) + "/up/desk-mode";
+    else {
+        const std::string home = passwd_home();
+        if (home.empty())
+            return "together";
+        path = home + "/.config/up/desk-mode";
+    }
+    std::ifstream in(path);
+    std::string mode;
+    if (in)
+        std::getline(in, mode);
+    while (!mode.empty() && (mode.back() == '\n' || mode.back() == '\r' || mode.back() == ' '))
+        mode.pop_back();
+    if (mode == "together" || mode == "each" || mode == "list")
+        return mode;
+    return "together";
+}
+
+} // namespace
+
 void DockController::poll_inputs()
 {
+    const std::string mode = saved_desk_mode();
+    if (!desk_mode_loaded_ || mode != desk_mode_text_) {
+        desk_mode_loaded_ = true;
+        desk_mode_text_ = mode;
+        refresh_screens();
+        publish();
+    }
     poll_signals();
     if (pulse_ != nullptr) {
         pulse_->iterate();
@@ -654,10 +694,26 @@ void DockController::scroll_workspace(int direction)
         return;
     }
     std::vector<I3Workspace> mine;
-    for (const I3Workspace &workspace : i3_snapshot_.workspaces) {
-        if (workspace.output != pin_)
-            continue;
-        mine.push_back(workspace);
+    if (desk_base_ >= 1 && desk_count_ >= 1 && desk_count_ <= 10) {
+        for (int step = 0; step < desk_count_; ++step) {
+            I3Workspace slot;
+            slot.index = desk_base_ + step;
+            slot.name = std::to_string(slot.index);
+            slot.output = pin_;
+            for (const I3Workspace &workspace : i3_snapshot_.workspaces) {
+                if (workspace.index == slot.index && workspace.output == pin_) {
+                    slot = workspace;
+                    break;
+                }
+            }
+            mine.push_back(slot);
+        }
+    } else {
+        for (const I3Workspace &workspace : i3_snapshot_.workspaces) {
+            if (workspace.output != pin_)
+                continue;
+            mine.push_back(workspace);
+        }
     }
     actions_.show_workspace(pin_, workspace_scroll_index(mine, direction));
 }

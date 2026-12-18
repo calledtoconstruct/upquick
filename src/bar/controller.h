@@ -109,6 +109,10 @@ private:
     UpQuickBar *bar_ = nullptr;
     UpQuickSurface *surface_ = nullptr;
     std::string pin_;
+    bool desk_mode_loaded_ = false;
+    std::string desk_mode_text_;
+    int desk_base_ = 0;
+    int desk_count_ = 10;
     int pin_child_ = -1;
     ProcessLock primary_lock_;
     bool primary_held_ = false;

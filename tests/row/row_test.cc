@@ -817,6 +817,52 @@ void check_absent_hardware()
     expect(find_id(pending.right, "more") == nullptr, "a pending volume reading is not absent hardware", __LINE__);
 }
 
+void check_station_row()
+{
+    const std::string screens =
+        "{\"outputs\":["
+        "{\"name\":\"Virtual-2\",\"primary\":false,\"mode\":\"1280x800\"},"
+        "{\"name\":\"Virtual-1\",\"primary\":true,\"mode\":\"1280x800\"}"
+        "],\"mode\":\"each\",\"counts\":{\"Virtual-1\":2}}";
+    const DeskPlace first = desk_place_for_screen(screens, "Virtual-1");
+    expect_int(first.base, 1, "the primary screen owns station 1", __LINE__);
+    expect_int(first.count, 2, "a saved count is kept", __LINE__);
+    const DeskPlace second = desk_place_for_screen(screens, "Virtual-2");
+    expect_int(second.base, 11, "the next screen starts at 11", __LINE__);
+    expect_int(second.count, 10, "a missing count is 10", __LINE__);
+    const std::string listed = screens.substr(0, screens.rfind("\"mode\":\"each\"")) + "\"mode\":\"list\",\"counts\":{\"Virtual-1\":2}}";
+    const DeskPlace list_second = desk_place_for_screen(listed, "Virtual-2");
+    expect_int(list_second.base, 3, "one list continues after the first screen's count", __LINE__);
+
+    BarFacts facts;
+    facts.theme = default_theme(1);
+    facts.i3.available = true;
+    facts.i3.mode = "default";
+    facts.screen = "HDMI-1";
+    facts.desk_mode = "each";
+    facts.desk_base = 11;
+    facts.desk_count = 3;
+    I3Workspace current;
+    current.name = "11";
+    current.output = "HDMI-1";
+    current.index = 11;
+    current.visible = true;
+    current.focused = true;
+    facts.i3.workspaces.push_back(current);
+    const BarRow row = build_bar_row(facts);
+    const std::vector<std::string> numbers = texts_of(row.left, "workspace");
+    expect(numbers == std::vector<std::string>{"1", "2", "3"}, "each screen shows every station", __LINE__);
+    expect_int(row.left[1].workspace_index, 11, "station 1 on the second screen is workspace 11", __LINE__);
+    expect_str(row.left[1].background, "#89b4fa", "the station this screen is showing is marked", __LINE__);
+    expect_int(row.left[2].workspace_index, 12, "station 2 is workspace 12", __LINE__);
+    expect(row.left[2].background.empty(), "an unopened station stays plain", __LINE__);
+    facts.desk_mode = "list";
+    const BarRow global = build_bar_row(facts);
+    const std::vector<std::string> global_numbers = texts_of(global.left, "workspace");
+    expect(global_numbers == std::vector<std::string>{"11", "12", "13"},
+           "one list shows the workspace numbers", __LINE__);
+}
+
 void check_second_screen()
 {
     BarFacts facts;
@@ -900,6 +946,7 @@ int main()
     check_press();
     check_window();
     check_row();
+    check_station_row();
     check_second_screen();
     check_absent_hardware();
     if (g_failures != 0) {

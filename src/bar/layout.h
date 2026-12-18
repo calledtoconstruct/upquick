@@ -63,7 +63,20 @@ struct BarFacts {
     // Desk mode from the screens snapshot. list paints the i3 number.
     // Empty and every other mode paint the station digit.
     std::string desk_mode;
+    // First i3 number for this pinned screen, and how many stations it owns.
+    // base 0 keeps the row to workspaces i3 has already created.
+    int desk_base = 0;
+    int desk_count = 10;
 };
+
+// Primary outputs come first. Together and Each use index * 10 + 1.
+// One list uses the running total of each screen's count. A missing count is 10.
+struct DeskPlace {
+    int base = 0;
+    int count = 10;
+};
+
+DeskPlace desk_place_for_screen(const std::string &screens, const std::string &screen);
 
 struct ClickResult {
     bool command = false;
