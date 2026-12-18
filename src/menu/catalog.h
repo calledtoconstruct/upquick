@@ -44,6 +44,9 @@ std::string keys_json(const std::vector<KeyRow> &rows);
 
 std::vector<ScreenOutput> parse_screens(const std::string &xrandr);
 std::string screens_json(const std::vector<ScreenOutput> &outputs);
+
+// show, paired, and connected are bluetoothctl text. Addresses in the JSON are 12 hex digits.
+std::string bluetooth_json(const std::string &show, const std::string &paired, const std::string &connected);
 bool screen_name_ok(const std::string &name);
 std::vector<std::string> xrandr_apply_argv(const std::vector<ScreenOutput> &outputs);
 

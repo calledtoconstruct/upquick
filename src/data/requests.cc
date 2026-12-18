@@ -159,6 +159,30 @@ bool one_of(const std::string &text, const char *a, const char *b, const char *c
     return text == a || text == b || text == c;
 }
 
+bool hex_digit(unsigned char c)
+{
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+// Twelve hex digits become AA:BB:CC:DD:EE:FF. Colons are not accepted here.
+bool bluetooth_colon_mac(const std::string &hex, std::string *mac)
+{
+    if (mac == nullptr || hex.size() != 12)
+        return false;
+    std::string out;
+    out.reserve(17);
+    for (std::size_t i = 0; i < hex.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(hex[i]);
+        if (!hex_digit(c))
+            return false;
+        out.push_back(c >= 'a' && c <= 'f' ? static_cast<char>(c - 32) : static_cast<char>(c));
+        if ((i % 2) == 1 && i + 1 != hex.size())
+            out.push_back(':');
+    }
+    *mac = std::move(out);
+    return true;
+}
+
 struct PowerSettings {
     std::string profile = "balanced";
     std::string lid = "suspend";
@@ -781,7 +805,19 @@ ShellRequest shell_request(const std::string &action, const std::string &detail,
     if (action == "wifi")
         return spawn_request({"nm-connection-editor"});
     if (action == "bluetooth")
-        return spawn_request({"blueman-manager"});
+        return internal_request("open-plugin", "bluetooth");
+    if (action == "bluetooth-power") {
+        if (detail != "on" && detail != "off")
+            return unbound_request();
+        return spawn_request({"bluetoothctl", "power", detail});
+    }
+    if (action == "bluetooth-connect" || action == "bluetooth-disconnect") {
+        std::string mac;
+        if (!bluetooth_colon_mac(detail, &mac))
+            return unbound_request();
+        const char *verb = action == "bluetooth-connect" ? "connect" : "disconnect";
+        return spawn_request({"bluetoothctl", verb, mac});
+    }
     if (action == "night-light")
         return spawn_request({"up-night-light"});
     if (action == "display-scale")

@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -170,7 +171,7 @@ const char *kPages[] = {
     "themes", "fonts", "keys", "pick",
 };
 
-const char *kTools[] = {"power", "lock", "monitors", "notifications", "ai-usage", "bar-order"};
+const char *kTools[] = {"power", "lock", "monitors", "notifications", "ai-usage", "bar-order", "bluetooth"};
 
 bool listed_name(const char *const *names, std::size_t count, const std::string &page)
 {
@@ -506,6 +507,156 @@ std::vector<ScreenOutput> parse_screens(const std::string &xrandr)
         outputs.push_back(std::move(output));
     }
     return outputs;
+}
+
+namespace {
+
+bool hex_digit(unsigned char c)
+{
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+bool mac_hex(const std::string &text, std::size_t at, std::string *hex)
+{
+    if (hex == nullptr || at + 17 > text.size())
+        return false;
+    std::string out;
+    out.reserve(12);
+    for (int i = 0; i < 17; ++i) {
+        const unsigned char c = static_cast<unsigned char>(text[at + static_cast<std::size_t>(i)]);
+        if (i % 3 == 2) {
+            if (c != ':')
+                return false;
+            continue;
+        }
+        if (!hex_digit(c))
+            return false;
+        out.push_back(c >= 'a' && c <= 'f' ? static_cast<char>(c - 32) : static_cast<char>(c));
+    }
+    *hex = std::move(out);
+    return true;
+}
+
+bool listed_hex(const std::vector<std::string> &ids, const std::string &id)
+{
+    for (const std::string &entry : ids) {
+        if (entry == id)
+            return true;
+    }
+    return false;
+}
+
+struct BluetoothDevice {
+    std::string address;
+    std::string name;
+    bool connected = false;
+};
+
+std::string trim_line(const std::string &text)
+{
+    std::size_t start = 0;
+    while (start < text.size() && std::isspace(static_cast<unsigned char>(text[start])) != 0)
+        ++start;
+    std::size_t end = text.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(text[end - 1])) != 0)
+        --end;
+    return text.substr(start, end - start);
+}
+
+void read_lines(const std::string &text, const std::function<void(const std::string &)> &fn)
+{
+    std::string line;
+    for (std::size_t i = 0; i <= text.size(); ++i) {
+        if (i != text.size() && text[i] != '\n') {
+            if (text[i] != '\r')
+                line.push_back(text[i]);
+            continue;
+        }
+        fn(trim_line(line));
+        line.clear();
+    }
+}
+
+} // namespace
+
+std::string bluetooth_json(const std::string &show, const std::string &paired, const std::string &connected)
+{
+    bool available = false;
+    bool powered = false;
+    read_lines(show, [&](const std::string &row) {
+        if (row.rfind("Controller ", 0) == 0) {
+            std::string hex;
+            if (mac_hex(row, 11, &hex))
+                available = true;
+        } else if (row.rfind("Powered: ", 0) == 0) {
+            std::string value = row.substr(9);
+            const std::size_t space = value.find(' ');
+            if (space != std::string::npos)
+                value.resize(space);
+            if (value == "yes")
+                powered = true;
+            else if (value == "no")
+                powered = false;
+        }
+    });
+
+    JsonWriter writer;
+    writer.begin_object();
+    writer.key("available");
+    writer.boolean(available);
+    writer.key("powered");
+    writer.boolean(available && powered);
+    writer.key("devices");
+    writer.begin_array();
+    if (available) {
+        std::vector<std::string> live;
+        read_lines(connected, [&](const std::string &row) {
+            if (row.rfind("Device ", 0) != 0)
+                return;
+            std::string hex;
+            if (!mac_hex(row, 7, &hex) || listed_hex(live, hex))
+                return;
+            if (row.size() == 24 || (row.size() > 24 && row[24] == ' '))
+                live.push_back(hex);
+        });
+        std::vector<BluetoothDevice> devices;
+        read_lines(paired, [&](const std::string &row) {
+            if (devices.size() >= 64 || row.rfind("Device ", 0) != 0)
+                return;
+            std::string hex;
+            if (!mac_hex(row, 7, &hex))
+                return;
+            if (row.size() != 24 && (row.size() < 25 || row[24] != ' '))
+                return;
+            for (const BluetoothDevice &have : devices) {
+                if (have.address == hex)
+                    return;
+            }
+            BluetoothDevice device;
+            device.address = hex;
+            device.connected = listed_hex(live, hex);
+            if (row.size() > 25)
+                device.name = row.substr(25);
+            if (device.name.size() > 128)
+                device.name.resize(128);
+            if (device.name.empty())
+                device.name = hex;
+            devices.push_back(std::move(device));
+        });
+        for (const BluetoothDevice &device : devices) {
+            writer.begin_object();
+            writer.key("address");
+            writer.string(device.address);
+            writer.key("name");
+            writer.string(device.name);
+            writer.key("connected");
+            writer.boolean(device.connected);
+            writer.end_object();
+        }
+    }
+    writer.end_array();
+    writer.end_object();
+    return writer.str();
 }
 
 std::string screens_json(const std::vector<ScreenOutput> &outputs)

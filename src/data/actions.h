@@ -51,6 +51,8 @@ public:
     // Internal records and does not spawn.
     bool request(const ShellRequest &req);
     void reap();
+    // Waits up to one second for spawned children. A leftover child is killed.
+    void wait_children();
 
 private:
     std::vector<std::string> argv_for(const std::string &id, const std::string &home) const;

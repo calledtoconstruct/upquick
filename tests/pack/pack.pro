@@ -7,6 +7,7 @@ INCLUDEPATH += $$PWD/../../src
 QMAKE_CXXFLAGS += -Wall -Wextra
 SOURCES = pack_test.cc \
     ../../src/data/json.cc \
+    ../../src/data/theme.cc \
     ../../src/data/weather.cc \
     ../../src/data/zones.cc \
     ../../src/data/actions.cc \

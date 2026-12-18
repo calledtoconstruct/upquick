@@ -85,7 +85,7 @@ var tree = {
   setup: [
     { label: "Audio", action: "audio" },
     { label: "WiFi", action: "wifi" },
-    { label: "Bluetooth", action: "bluetooth" },
+    { label: "Bluetooth", action: "open-plugin", detail: "bluetooth" },
     { label: "Power", action: "open-plugin", detail: "power" },
     { label: "Bar order", action: "open-plugin", detail: "bar-order" },
     { label: "Night Light", action: "night-light" },

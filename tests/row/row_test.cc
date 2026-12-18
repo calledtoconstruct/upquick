@@ -358,6 +358,19 @@ void check_press()
     expect(battery.kind == PressKind::Close && battery.close && battery.id.empty(), "battery only closes",
            __LINE__);
 
+    const PressResult monitors = module_press("monitors", true);
+    expect(monitors.kind == PressKind::Surface && !monitors.close, "monitors opens its card", __LINE__);
+    expect_str(monitors.id, "monitors", "monitors card id", __LINE__);
+    const PressResult bluetooth = module_press("bluetooth", true);
+    expect(bluetooth.kind == PressKind::Surface && !bluetooth.close, "bluetooth opens its card", __LINE__);
+    expect_str(bluetooth.id, "bluetooth", "bluetooth card id", __LINE__);
+    const PressResult monitors_idle = module_press("monitors");
+    expect(monitors_idle.kind == PressKind::None && monitors_idle.id.empty(),
+           "monitors stays closed until its card is loaded", __LINE__);
+    const PressResult bluetooth_idle = module_press("bluetooth");
+    expect(bluetooth_idle.kind == PressKind::None && bluetooth_idle.id.empty(),
+           "bluetooth stays closed until its card is loaded", __LINE__);
+
     const char *idle[] = {"date", "volume", "weather", "world-clock", "mode", "workspace"};
     for (const char *id : idle) {
         const PressResult press = module_press(id);
@@ -521,15 +534,18 @@ void check_row()
     expect_ids(ids_of(row.left), {"system-menu", "workspace", "workspace", "workspace"}, "left order",
                __LINE__);
     expect_ids(ids_of(row.right),
-               {"cpu", "memory", "filesystem", "network", "volume", "battery", "weather", "world-clock",
-                "date"},
+               {"cpu", "memory", "filesystem", "network", "monitors", "bluetooth", "volume", "battery",
+                "weather", "world-clock", "date"},
                "right order", __LINE__);
     const std::vector<std::string> parsed = parse_plugin_order("date\n# note\nvolume\nnope\nvolume\n");
     expect(parsed == std::vector<std::string>{"date", "volume"}, "order file keeps known plugins", __LINE__);
+    const std::vector<std::string> hardware = parse_plugin_order("monitors\nbluetooth\n");
+    expect(hardware == std::vector<std::string>{"monitors", "bluetooth"},
+           "order file keeps the hardware chips", __LINE__);
     const BarRow custom = build_bar_row(facts, {"date", "volume"});
     expect_ids(ids_of(custom.right),
-               {"date", "volume", "cpu", "memory", "filesystem", "network", "battery", "weather",
-                "world-clock"},
+               {"date", "volume", "cpu", "memory", "filesystem", "network", "monitors", "bluetooth",
+                "battery", "weather", "world-clock"},
                "named plugins move and the rest stay", __LINE__);
     const std::string dir = "/tmp/upquick-bar-order-" + std::to_string(::getpid());
     ::mkdir(dir.c_str(), 0700);
@@ -567,17 +583,20 @@ void check_row()
     const ModuleView *memory = find_id(row.right, "memory");
     const ModuleView *filesystem = find_id(row.right, "filesystem");
     const ModuleView *network = find_id(row.right, "network");
+    const ModuleView *monitors = find_id(row.right, "monitors");
+    const ModuleView *bluetooth = find_id(row.right, "bluetooth");
     const ModuleView *volume = find_id(row.right, "volume");
     const ModuleView *battery = find_id(row.right, "battery");
     const ModuleView *weather = find_id(row.right, "weather");
     const ModuleView *world = find_id(row.right, "world-clock");
     const ModuleView *date = find_id(row.right, "date");
     expect(cpu != nullptr && memory != nullptr && filesystem != nullptr && network != nullptr
-               && volume != nullptr && battery != nullptr && weather != nullptr && world != nullptr
-               && date != nullptr,
+               && monitors != nullptr && bluetooth != nullptr && volume != nullptr && battery != nullptr
+               && weather != nullptr && world != nullptr && date != nullptr,
            "right modules exist", __LINE__);
-    if (cpu == nullptr || memory == nullptr || filesystem == nullptr || network == nullptr || volume == nullptr
-        || battery == nullptr || weather == nullptr || world == nullptr || date == nullptr)
+    if (cpu == nullptr || memory == nullptr || filesystem == nullptr || network == nullptr || monitors == nullptr
+        || bluetooth == nullptr || volume == nullptr || battery == nullptr || weather == nullptr
+        || world == nullptr || date == nullptr)
         return;
 
     expect_str(row.left[0].icon, kIconMenu, "menu icon", __LINE__);
@@ -589,6 +608,10 @@ void check_row()
     expect_str(filesystem->text, "25%", "filesystem label", __LINE__);
     expect_str(network->icon, kIconNetwork, "network icon", __LINE__);
     expect_str(network->text, "80%", "network label", __LINE__);
+    expect_str(monitors->icon, "\uF108 ", "monitor icon", __LINE__);
+    expect_str(monitors->text, "Display", "monitor label", __LINE__);
+    expect_str(bluetooth->icon, "\uF293 ", "bluetooth icon", __LINE__);
+    expect_str(bluetooth->text, "BT", "bluetooth label", __LINE__);
     expect_str(volume->text, "40%", "volume label", __LINE__);
     expect_str(battery->text, "! 15%", "battery urgent label", __LINE__);
     expect_str(battery->text_color, "#f38ba8", "battery urgent color", __LINE__);
@@ -606,6 +629,8 @@ void check_row()
     expect_str(find_id(later.right, "world-clock")->text, "World", "world does not tick", __LINE__);
     expect_str(find_id(later.right, "weather")->text, "18\u00b0C", "weather text", __LINE__);
     expect_str(find_id(later.right, "date")->text, "2026-10-21 15:05", "date follows time", __LINE__);
+    expect_str(find_id(later.right, "monitors")->text, "Display", "display label does not tick", __LINE__);
+    expect_str(find_id(later.right, "bluetooth")->text, "BT", "bluetooth label does not tick", __LINE__);
     expect_str(later.left.back().id, "mode", "mode pill", __LINE__);
     expect_str(later.left.back().text, "resize", "mode text", __LINE__);
 

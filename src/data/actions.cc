@@ -1,9 +1,12 @@
 #include "data/actions.h"
 
+#include <chrono>
 #include <string>
 #include <vector>
 
+#include <poll.h>
 #include <pwd.h>
+#include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -315,4 +318,22 @@ void ActionRunner::reap()
             live.push_back(pid);
     }
     child_pids_.swap(live);
+}
+
+void ActionRunner::wait_children()
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (!child_pids_.empty() && std::chrono::steady_clock::now() < deadline) {
+        reap();
+        if (child_pids_.empty())
+            return;
+        poll(nullptr, 0, 20);
+    }
+    for (int pid : child_pids_)
+        kill(pid, SIGKILL);
+    for (int pid : child_pids_) {
+        int status = 0;
+        waitpid(pid, &status, 0);
+    }
+    child_pids_.clear();
 }

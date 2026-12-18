@@ -847,6 +847,9 @@ std::string DockController::snapshot_json(const std::string &name) const
         return lock_state_json(passwd_home());
     if (name == "screens")
         return screens_cache_.empty() ? std::string("{\"outputs\":[]}") : screens_cache_;
+    if (name == "bluetooth")
+        return bluetooth_cache_.empty() ? std::string("{\"available\":false,\"powered\":false,\"devices\":[]}")
+                                        : bluetooth_cache_;
     if (name == "notifications")
         return notifications_state_json(passwd_home());
     if (name == "ai")
@@ -1167,6 +1170,10 @@ void DockController::activate_slot(const std::string &slot)
         close_popup();
         return;
     }
+    if (slot == "monitors")
+        refresh_screens();
+    else if (slot == "bluetooth")
+        refresh_bluetooth();
     if (mapped) {
         JsRealm *previous = open_slot_.empty() ? nullptr : realm_for_slot(open_slot_);
         open_slot_ = slot;

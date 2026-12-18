@@ -1,0 +1,5 @@
+{
+  "id": "bluetooth",
+  "slot": "bluetooth",
+  "entry": "main.js"
+}

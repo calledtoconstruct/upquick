@@ -619,6 +619,365 @@ std::string menu_plugin()
     return read_text("../../plugins/menu/main.js");
 }
 
+std::string plugin_source(const char *id)
+{
+    const std::string direct = read_text((std::string("plugins/") + id + "/main.js").c_str());
+    if (!direct.empty())
+        return direct;
+    return read_text((std::string("../../plugins/") + id + "/main.js").c_str());
+}
+
+bool same_argv(const std::vector<std::string> &argv, const std::vector<std::string> &wanted)
+{
+    return argv == wanted;
+}
+
+std::string many_screens()
+{
+    std::string json = "{\"outputs\":[";
+    for (int i = 0; i < 10; ++i) {
+        if (i != 0)
+            json += ',';
+        const std::string name = i == 0 ? std::string("eDP-1") : "OUT-" + std::to_string(i);
+        json += "{\"name\":\"" + name + "\",\"primary\":false,\"mode\":\"1920x1080\"}";
+    }
+    json += "]}";
+    return json;
+}
+
+void bind_theme(JsRealm &realm, const std::string &screens, const std::string &bluetooth)
+{
+    realm.bind_snapshot([screens, bluetooth](const std::string &name) {
+        if (name == "screens")
+            return screens;
+        if (name == "bluetooth")
+            return bluetooth;
+        if (name == "theme")
+            return std::string("{\"source\":\"theme\",\"seq\":1,\"available\":true,\"background\":\"#1e1e2e\","
+                               "\"foreground\":\"#cdd6f4\",\"accent\":\"#89b4fa\",\"urgent\":\"#f38ba8\","
+                               "\"fontSize\":13}");
+        if (name == "menu-page")
+            return std::string("{\"page\":\"main\"}");
+        if (name == "apps")
+            return std::string("{\"apps\":[]}");
+        if (name == "themes")
+            return std::string("{\"themes\":[]}");
+        if (name == "fonts")
+            return std::string("{\"fonts\":[]}");
+        if (name == "keys")
+            return std::string("{\"keys\":[]}");
+        if (name == "pick")
+            return std::string("{\"title\":\"\",\"rows\":[]}");
+        return std::string();
+    });
+    realm.bind_grant([](double width, double height, bool) {
+        JsGrant grant;
+        grant.width = static_cast<int>(width);
+        grant.height = static_cast<int>(height);
+        return grant;
+    });
+}
+
+void check_bluetooth_snapshot()
+{
+    const char *show = "Controller 20:E1:5D:B2:0C:B7 (public)\n"
+                       "\tName: quito\n"
+                       "\tPowered: yes\n"
+                       "\tPowerState: on\n";
+    const char *paired = "Device D8:FE:E1:A0:AD:38 MX MCHNCL M\n"
+                         "Device EB:D8:0D:F6:E1:87 MX Vertical\n"
+                         "Device nope Bad\n"
+                         "Device AA:BB:CC:DD:EE:11 Say \"hi\"\n";
+    const char *connected = "Device D8:FE:E1:A0:AD:38 MX MCHNCL M\n";
+    const std::string json = bluetooth_json(show, paired, connected);
+    expect(json.find("\"available\":true") != std::string::npos, "adapter present", __LINE__);
+    expect(json.find("\"powered\":true") != std::string::npos, "adapter powered", __LINE__);
+    expect(json.find("\"address\":\"D8FEE1A0AD38\"") != std::string::npos, "keyboard address has no colons",
+           __LINE__);
+    expect(json.find("\"name\":\"MX MCHNCL M\"") != std::string::npos, "keyboard name", __LINE__);
+    expect(json.find("\"address\":\"EBD80DF6E187\"") != std::string::npos, "mouse address", __LINE__);
+    expect(json.find("\"name\":\"MX Vertical\"") != std::string::npos, "mouse name", __LINE__);
+    expect(json.find("\"name\":\"Say \\\"hi\\\"\"") != std::string::npos, "a quote in a name is escaped", __LINE__);
+    const auto keyboard = json.find("\"address\":\"D8FEE1A0AD38\"");
+    const auto mouse = json.find("\"address\":\"EBD80DF6E187\"");
+    expect(keyboard != std::string::npos && mouse != std::string::npos && keyboard < mouse,
+           "paired order is kept", __LINE__);
+    expect(json.find("D8FEE1A0AD38") != std::string::npos, "connected device is listed", __LINE__);
+    const auto connected_at = json.find("\"connected\":true");
+    const auto disconnected_at = json.find("\"connected\":false");
+    expect(connected_at != std::string::npos && disconnected_at != std::string::npos && connected_at < mouse,
+           "only the connected device is marked connected", __LINE__);
+    expect(json.find("nope") == std::string::npos, "a bad device line is dropped", __LINE__);
+    expect(json.find("D8:FE") == std::string::npos, "json addresses have no colons", __LINE__);
+
+    const std::string off = bluetooth_json("Controller 20:E1:5D:B2:0C:B7 (public)\n\tPowered: no\n", "", "");
+    expect(off.find("\"available\":true") != std::string::npos && off.find("\"powered\":false") != std::string::npos,
+           "powered off", __LINE__);
+    expect(off.find("\"devices\":[]") != std::string::npos, "no paired devices", __LINE__);
+
+    const std::string missing = bluetooth_json("No default controller available\n", paired, connected);
+    expect(missing.find("\"available\":false") != std::string::npos, "no adapter", __LINE__);
+    expect(missing.find("MX") == std::string::npos, "devices are ignored without a controller", __LINE__);
+}
+
+void check_hardware_requests()
+{
+    const ShellRequest on = shell_request("bluetooth-power", "on", "/tmp", "/up", "");
+    expect(on.kind == RequestKind::Spawn, "power on spawns bluetoothctl", __LINE__);
+    expect(same_argv(on.argv, {"bluetoothctl", "power", "on"}), "power on argv", __LINE__);
+    const ShellRequest off = shell_request("bluetooth-power", "off", "/tmp", "/up", "");
+    expect(same_argv(off.argv, {"bluetoothctl", "power", "off"}), "power off argv", __LINE__);
+    const ShellRequest yes = shell_request("bluetooth-power", "yes", "/tmp", "/up", "");
+    expect(yes.kind == RequestKind::Unbound, "power accepts only on or off", __LINE__);
+    const ShellRequest connect = shell_request("bluetooth-connect", "aabbccddee11", "/tmp", "/up", "");
+    expect(connect.kind == RequestKind::Spawn, "connect spawns bluetoothctl", __LINE__);
+    expect(same_argv(connect.argv, {"bluetoothctl", "connect", "AA:BB:CC:DD:EE:11"}),
+           "connect formats the address", __LINE__);
+    const ShellRequest disconnect = shell_request("bluetooth-disconnect", "112233445566", "/tmp", "/up", "");
+    expect(same_argv(disconnect.argv, {"bluetoothctl", "disconnect", "11:22:33:44:55:66"}),
+           "disconnect formats the address", __LINE__);
+    const ShellRequest colon = shell_request("bluetooth-connect", "AA:BB:CC:DD:EE:11", "/tmp", "/up", "");
+    expect(colon.kind == RequestKind::Unknown, "a colon address is rejected", __LINE__);
+    const ShellRequest short_mac = shell_request("bluetooth-connect", "aabb", "/tmp", "/up", "");
+    expect(short_mac.kind == RequestKind::Unbound, "a short address does not connect", __LINE__);
+    const ShellRequest nonhex = shell_request("bluetooth-connect", "gggggggggggg", "/tmp", "/up", "");
+    expect(nonhex.kind == RequestKind::Unbound, "a non-hex address does not connect", __LINE__);
+    const ShellRequest page = shell_request("bluetooth", "", "/tmp", "/up", "");
+    expect(page.kind == RequestKind::Internal, "bluetooth opens the card", __LINE__);
+    expect(same_argv(page.argv, {"internal", "open-plugin", "bluetooth"}), "bluetooth is the plugin page",
+           __LINE__);
+    expect(tool_page_name("bluetooth"), "bluetooth is a tool page", __LINE__);
+    const ShellRequest open = shell_request("open-plugin", "bluetooth", "/tmp", "/up", "");
+    expect(open.kind == RequestKind::Internal, "open-plugin bluetooth stays in the shell", __LINE__);
+    expect(same_argv(open.argv, {"internal", "open-plugin", "bluetooth"}), "open-plugin bluetooth argv", __LINE__);
+}
+
+void check_monitors_card()
+{
+    const std::string source = plugin_source("monitors");
+    expect(!source.empty(), "monitors plugin source is readable", __LINE__);
+    if (source.empty())
+        return;
+    ActionRunner actions;
+    actions.hook = ignore_spawn;
+    JsRealm realm("monitors", "monitors");
+    realm.bind_actions(&actions, "/tmp");
+    bind_theme(realm, many_screens(), "");
+    expect(realm.start(source, "main.js", {}) == JsStart::Ready, "monitors card loads", __LINE__);
+    const JsRealm::CardOpen card = realm.begin_card();
+    expect(!card.closed, "monitors card opens", __LINE__);
+    realm.note_opened();
+    realm.show_card();
+    realm.pointer_card("up", "left", 40, 50, 0);
+    expect(actions.recorded.size() == 1, "a click on the first row runs one command", __LINE__);
+    if (!actions.recorded.empty()) {
+        expect(same_argv(actions.recorded[0], {"xrandr", "--output", "eDP-1", "--primary"}),
+               "the first row makes that output primary", __LINE__);
+    }
+    const std::size_t before = actions.recorded.size();
+    realm.pointer_card("up", "left", 40, 302, 0);
+    expect(actions.recorded.size() == before, "a click below the painted rows does nothing", __LINE__);
+}
+
+void check_bluetooth_card()
+{
+    const std::string source = plugin_source("bluetooth");
+    expect(!source.empty(), "bluetooth plugin source is readable", __LINE__);
+    if (source.empty())
+        return;
+    const std::string snapshot =
+        "{\"available\":true,\"powered\":true,\"devices\":["
+        "{\"address\":\"AABBCCDDEE11\",\"name\":\"Keyboard\",\"connected\":false},"
+        "{\"address\":\"112233445566\",\"name\":\"Headphones\",\"connected\":true}]}";
+    ActionRunner actions;
+    actions.hook = ignore_spawn;
+    JsRealm realm("bluetooth", "bluetooth");
+    realm.bind_actions(&actions, "/tmp");
+    bind_theme(realm, "{\"outputs\":[]}", snapshot);
+    expect(realm.start(source, "main.js", {}) == JsStart::Ready, "bluetooth card loads", __LINE__);
+    const JsRealm::CardOpen card = realm.begin_card();
+    expect(!card.closed, "bluetooth card opens", __LINE__);
+    realm.note_opened();
+    realm.show_card();
+    realm.pointer_card("up", "left", 40, 50, 0);
+    expect(actions.recorded.size() == 1, "power row runs one command", __LINE__);
+    if (!actions.recorded.empty()) {
+        expect(same_argv(actions.recorded[0], {"bluetoothctl", "power", "off"}), "a powered adapter offers turn off",
+               __LINE__);
+    }
+    realm.pointer_card("up", "left", 40, 78, 0);
+    expect(!actions.recorded.empty()
+               && same_argv(actions.recorded.back(), {"bluetoothctl", "connect", "AA:BB:CC:DD:EE:11"}),
+           "the keyboard row connects that address", __LINE__);
+    realm.pointer_card("up", "left", 40, 106, 0);
+    expect(!actions.recorded.empty()
+               && same_argv(actions.recorded.back(), {"bluetoothctl", "disconnect", "11:22:33:44:55:66"}),
+           "a connected device disconnects", __LINE__);
+    const std::size_t before = actions.recorded.size();
+    realm.pointer_card("up", "left", 40, 302, 0);
+    expect(actions.recorded.size() == before, "a click below the painted bluetooth rows does nothing", __LINE__);
+}
+
+void check_bluetooth_edges()
+{
+    const std::string source = plugin_source("bluetooth");
+    expect(!source.empty(), "bluetooth plugin source is readable", __LINE__);
+    if (source.empty())
+        return;
+
+    ActionRunner dark;
+    dark.hook = ignore_spawn;
+    JsRealm unavailable("bluetooth", "bluetooth");
+    unavailable.bind_actions(&dark, "/tmp");
+    bind_theme(unavailable, "{\"outputs\":[]}", "{\"available\":false,\"powered\":false,\"devices\":[]}");
+    expect(unavailable.start(source, "main.js", {}) == JsStart::Ready, "unavailable card loads", __LINE__);
+    expect(!unavailable.begin_card().closed, "unavailable card opens", __LINE__);
+    unavailable.note_opened();
+    unavailable.show_card();
+    unavailable.pointer_card("up", "left", 40, 50, 0);
+    expect(dark.recorded.empty(), "an unavailable adapter has no power command", __LINE__);
+    unavailable.pointer_card("up", "left", 40, 78, 0);
+    expect(dark.recorded.size() == 1
+               && same_argv(dark.recorded[0], {"internal", "open-plugin", "menu"}),
+           "back leaves the unavailable card", __LINE__);
+
+    ActionRunner off_actions;
+    off_actions.hook = ignore_spawn;
+    JsRealm off("bluetooth", "bluetooth");
+    off.bind_actions(&off_actions, "/tmp");
+    bind_theme(off, "{\"outputs\":[]}", "{\"available\":true,\"powered\":false,\"devices\":[]}");
+    expect(off.start(source, "main.js", {}) == JsStart::Ready, "powered-off card loads", __LINE__);
+    expect(!off.begin_card().closed, "powered-off card opens", __LINE__);
+    off.note_opened();
+    off.show_card();
+    off.pointer_card("up", "right", 40, 50, 0);
+    off.pointer_card("down", "left", 40, 50, 0);
+    expect(off_actions.recorded.empty(), "only a left click release runs a row", __LINE__);
+    off.pointer_card("up", "left", 40, 50, 0);
+    expect(off_actions.recorded.size() == 1
+               && same_argv(off_actions.recorded[0], {"bluetoothctl", "power", "on"}),
+           "a dark adapter offers turn on", __LINE__);
+
+    ActionRunner skipped;
+    skipped.hook = ignore_spawn;
+    JsRealm lower("bluetooth", "bluetooth");
+    lower.bind_actions(&skipped, "/tmp");
+    bind_theme(lower, "{\"outputs\":[]}",
+                "{\"available\":true,\"powered\":true,\"devices\":["
+                "{\"address\":\"aabbccddee11\",\"name\":\"Lower\",\"connected\":false}]}");
+    expect(lower.start(source, "main.js", {}) == JsStart::Ready, "lowercase address card loads", __LINE__);
+    expect(!lower.begin_card().closed, "lowercase address card opens", __LINE__);
+    lower.note_opened();
+    lower.show_card();
+    lower.pointer_card("up", "left", 40, 78, 0);
+    expect(skipped.recorded.size() == 1 && same_argv(skipped.recorded[0], {"internal", "open-plugin", "menu"}),
+           "a lowercase address is not a device row", __LINE__);
+
+    std::string many = "{\"available\":true,\"powered\":true,\"devices\":[";
+    for (int i = 0; i < 10; ++i) {
+        if (i != 0)
+            many += ',';
+        char address[13];
+        std::snprintf(address, sizeof address, "AA%010d", i);
+        many += std::string("{\"address\":\"") + address + "\",\"name\":\"Device\",\"connected\":false}";
+    }
+    many += "]}";
+    ActionRunner capped;
+    capped.hook = ignore_spawn;
+    JsRealm cap("bluetooth", "bluetooth");
+    cap.bind_actions(&capped, "/tmp");
+    bind_theme(cap, "{\"outputs\":[]}", many);
+    expect(cap.start(source, "main.js", {}) == JsStart::Ready, "long device list loads", __LINE__);
+    expect(!cap.begin_card().closed, "long device list opens", __LINE__);
+    cap.note_opened();
+    cap.show_card();
+    cap.pointer_card("up", "left", 40, 274, 0);
+    expect(capped.recorded.size() == 1
+               && same_argv(capped.recorded[0], {"bluetoothctl", "connect", "AA:00:00:00:00:07"}),
+           "the last painted device row connects", __LINE__);
+    const std::size_t painted = capped.recorded.size();
+    cap.pointer_card("up", "left", 40, 302, 0);
+    expect(capped.recorded.size() == painted, "the tenth device row is not painted", __LINE__);
+
+    ActionRunner keys;
+    keys.hook = ignore_spawn;
+    JsRealm board("bluetooth", "bluetooth");
+    board.bind_actions(&keys, "/tmp");
+    bind_theme(board, "{\"outputs\":[]}",
+                "{\"available\":true,\"powered\":true,\"devices\":["
+                "{\"address\":\"AABBCCDDEE11\",\"name\":\"Keyboard\",\"connected\":false}]}");
+    expect(board.start(source, "main.js", {}) == JsStart::Ready, "keyboard card loads", __LINE__);
+    expect(!board.begin_card().closed, "keyboard card opens", __LINE__);
+    board.note_opened();
+    board.show_card();
+    board.key_card("Return");
+    expect(keys.recorded.size() == 1 && same_argv(keys.recorded[0], {"bluetoothctl", "power", "off"}),
+           "return on the first row toggles power", __LINE__);
+    board.key_card("Down");
+    board.key_card("Return");
+    expect(keys.recorded.size() == 2
+               && same_argv(keys.recorded[1], {"bluetoothctl", "connect", "AA:BB:CC:DD:EE:11"}),
+           "down then return connects the device", __LINE__);
+    board.key_card("Escape");
+    expect(keys.recorded.size() == 3 && same_argv(keys.recorded[2], {"internal", "open-plugin", "menu"}),
+           "escape leaves the bluetooth card", __LINE__);
+}
+
+void check_monitors_keys()
+{
+    const std::string source = plugin_source("monitors");
+    expect(!source.empty(), "monitors plugin source is readable", __LINE__);
+    if (source.empty())
+        return;
+    ActionRunner actions;
+    actions.hook = ignore_spawn;
+    JsRealm realm("monitors", "monitors");
+    realm.bind_actions(&actions, "/tmp");
+    bind_theme(realm, many_screens(), "");
+    expect(realm.start(source, "main.js", {}) == JsStart::Ready, "monitors keyboard card loads", __LINE__);
+    expect(!realm.begin_card().closed, "monitors keyboard card opens", __LINE__);
+    realm.note_opened();
+    realm.show_card();
+    realm.pointer_card("down", "left", 40, 50, 0);
+    realm.pointer_card("up", "right", 40, 50, 0);
+    expect(actions.recorded.empty(), "only a left click release changes the primary output", __LINE__);
+    realm.key_card("Down");
+    realm.key_card("Return");
+    expect(actions.recorded.size() == 1
+               && same_argv(actions.recorded[0], {"xrandr", "--output", "OUT-1", "--primary"}),
+           "down then return makes the second output primary", __LINE__);
+    realm.key_card("Escape");
+    expect(actions.recorded.size() == 2 && same_argv(actions.recorded[1], {"internal", "open-plugin", "menu"}),
+           "escape leaves the monitors card", __LINE__);
+}
+
+void check_menu_bluetooth()
+{
+    const std::string source = menu_plugin();
+    expect(!source.empty(), "menu plugin source is readable", __LINE__);
+    if (source.empty())
+        return;
+    ActionRunner actions;
+    actions.hook = ignore_spawn;
+    JsRealm realm("menu", "menu");
+    realm.bind_actions(&actions, "/tmp");
+    bind_theme(realm, "{\"outputs\":[]}", "");
+    expect(realm.start(source, "main.js", {}) == JsStart::Ready, "menu loads for bluetooth", __LINE__);
+    const JsRealm::CardOpen card = realm.begin_card();
+    expect(!card.closed, "menu card opens", __LINE__);
+    realm.note_opened();
+    realm.show_card();
+    const char *word = "bluetooth";
+    for (const char *letter = word; *letter != '\0'; ++letter)
+        realm.key_card(std::string(1, *letter).c_str());
+    realm.key_card("Return");
+    expect(actions.recorded.size() == 1, "searching bluetooth runs one request", __LINE__);
+    if (!actions.recorded.empty()) {
+        expect(same_argv(actions.recorded[0], {"internal", "open-plugin", "bluetooth"}),
+               "the menu opens the bluetooth card", __LINE__);
+    }
+}
+
 void check_wallpaper_request()
 {
     const ShellRequest choose = shell_request("choose-wallpaper", "", "/tmp", "/up", "");
@@ -779,6 +1138,13 @@ int main(int argc, char **argv)
     check_desktop_entries();
     check_shell_request();
     check_wallpaper_request();
+    check_bluetooth_snapshot();
+    check_hardware_requests();
+    check_monitors_card();
+    check_bluetooth_card();
+    check_bluetooth_edges();
+    check_monitors_keys();
+    check_menu_bluetooth();
     check_menu_plugin();
     check_background_over_plugin_cap();
     check_background_orientation();

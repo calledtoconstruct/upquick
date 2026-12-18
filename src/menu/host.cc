@@ -71,6 +71,22 @@ QImage cover_image(const QImage &source, int width, int height)
 
 } // namespace
 
+void DockController::refresh_screens()
+{
+    screens_cache_ = screens_json(parse_screens(capture_stdout({"xrandr", "--query"})));
+    if (screens_cache_.empty())
+        screens_cache_ = "{\"outputs\":[]}";
+}
+
+void DockController::refresh_bluetooth()
+{
+    bluetooth_cache_ = bluetooth_json(capture_stdout({"bluetoothctl", "show"}),
+                                      capture_stdout({"bluetoothctl", "devices", "Paired"}),
+                                      capture_stdout({"bluetoothctl", "devices", "Connected"}));
+    if (bluetooth_cache_.empty())
+        bluetooth_cache_ = "{\"available\":false,\"powered\":false,\"devices\":[]}";
+}
+
 void DockController::refresh_menu_cache()
 {
     const std::string home = passwd_home();
@@ -99,7 +115,7 @@ void DockController::refresh_menu_cache()
     if (toml.size() > 256 * 1024)
         toml.resize(256 * 1024);
     keys_cache_ = keys_json(key_rows(toml));
-    screens_cache_ = screens_json(parse_screens(capture_stdout({"xrandr", "--query"})));
+    refresh_screens();
     if (apps_cache_.empty())
         apps_cache_ = "{\"apps\":[]}";
     if (themes_cache_.empty())
@@ -227,6 +243,8 @@ void DockController::open_page(const std::string &page)
             return;
         }
         refresh_menu_cache();
+        if (requested == "bluetooth")
+            refresh_bluetooth();
         show_menu_realm(requested);
         return;
     }
@@ -306,8 +324,18 @@ void DockController::finish_shell_request(const std::string &action, const std::
         open_background_chooser();
         return;
     }
-    if (action == "open-plugin") {
-        open_page(detail);
+    if (action == "bluetooth-power" || action == "bluetooth-connect" || action == "bluetooth-disconnect") {
+        actions_.wait_children();
+        refresh_bluetooth();
+        JsRealm *realm = realm_for_slot("bluetooth");
+        if (realm != nullptr && (open_slot_ == "bluetooth" || menu_slot_ == "bluetooth")) {
+            realm->show_card();
+            realm->draw_card();
+        }
+        return;
+    }
+    if (action == "open-plugin" || action == "bluetooth") {
+        open_page(action == "bluetooth" ? std::string("bluetooth") : detail);
         return;
     }
     if (action == "pick-choose") {

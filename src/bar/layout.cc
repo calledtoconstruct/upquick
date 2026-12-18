@@ -23,7 +23,8 @@ ModuleView plain(const std::string &id, const char *icon, const std::string &tex
 
 bool card_slot(const std::string &id)
 {
-    return id == "date" || id == "volume" || id == "weather" || id == "world-clock" || id == "battery";
+    return id == "date" || id == "volume" || id == "weather" || id == "world-clock" || id == "battery"
+        || id == "monitors" || id == "bluetooth";
 }
 
 bool bar_item(const std::string &id)
@@ -64,6 +65,10 @@ ModuleView plugin_module(const std::string &id, const BarFacts &facts, const Bar
         return plain("network", kIconNetwork, network_label(facts.network), urgent ? row.urgent : row.accent,
                      urgent ? row.urgent : row.foreground);
     }
+    if (id == "monitors")
+        return plain("monitors", kIconMonitor, "Display", row.accent, row.foreground);
+    if (id == "bluetooth")
+        return plain("bluetooth", kIconBluetooth, "BT", row.accent, row.foreground);
     if (id == "volume") {
         const bool urgent = volume_label_urgent(facts.volume);
         return plain("volume", kIconVolume, volume_label(facts.volume), urgent ? row.urgent : row.accent,
@@ -100,7 +105,8 @@ std::string read_order_file(const std::string &path)
 
 std::vector<std::string> builtin_plugin_order()
 {
-    return {"cpu", "memory", "filesystem", "network", "volume", "battery", "weather", "world-clock", "date"};
+    return {"cpu", "memory", "filesystem", "network", "monitors", "bluetooth", "volume", "battery", "weather",
+            "world-clock", "date"};
 }
 
 std::vector<std::string> parse_plugin_order(const std::string &text)

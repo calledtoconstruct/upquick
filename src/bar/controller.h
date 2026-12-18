@@ -85,6 +85,8 @@ private:
     void stop_timers();
     void sync_place();
     void refresh_menu_cache();
+    void refresh_screens();
+    void refresh_bluetooth();
     void poll_signals();
     void show_menu_realm(const std::string &slot);
     void close_menu();
@@ -188,6 +190,7 @@ private:
     std::string themes_cache_ = "{\"themes\":[]}";
     std::string keys_cache_ = "{\"keys\":[]}";
     std::string screens_cache_ = "{\"outputs\":[]}";
+    std::string bluetooth_cache_ = "{\"available\":false,\"powered\":false,\"devices\":[]}";
     std::string pick_title_;
     std::vector<std::string> pick_rows_;
     bool pick_waiting_ = false;

@@ -108,6 +108,19 @@ function load(shell) {
         ask(rows[cursor]);
       surface.invalidate();
     };
+    surface.onPointer = function (event) {
+      if (!event || event.type !== "up" || event.button !== "left")
+        return;
+      var y = event.y;
+      if (typeof y !== "number" || y !== y)
+        return;
+      var slot = Math.floor((y - HEADER) / ROW);
+      if (slot < 0 || slot >= rows.length || slot >= 9)
+        return;
+      cursor = slot;
+      ask(rows[slot]);
+      surface.invalidate();
+    };
     surface.onDraw = function (ctx) {
       paint(ctx);
     };
