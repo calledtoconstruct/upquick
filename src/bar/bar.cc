@@ -4,6 +4,7 @@
 
 #include <QtGui/qguiapplication_platform.h>
 #include <QColor>
+#include <QCursor>
 #include <QFont>
 #include <QFontMetrics>
 #include <QGuiApplication>
@@ -13,13 +14,21 @@
 #include <QPaintEvent>
 #include <QPalette>
 #include <QShowEvent>
+#include <QTimer>
 #include <QWheelEvent>
 
+#include <algorithm>
+#include <chrono>
 #include <string>
 
 #include <xcb/xcb.h>
 
 namespace {
+
+bool desk_name_char(unsigned char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || c == '-';
+}
 
 int module_pixel_width(const QFontMetrics &text_fm, const QFontMetrics &icon_fm, const ModuleView &module)
 {
@@ -50,6 +59,10 @@ UpQuickBar::UpQuickBar()
     QPalette palette = this->palette();
     palette.setColor(QPalette::Window, color_from(kThemeBackground, QColor(0x1e, 0x1e, 0x2e)));
     setPalette(palette);
+    gesture_timer_ = new QTimer(this);
+    gesture_timer_->setSingleShot(true);
+    gesture_timer_->setTimerType(Qt::PreciseTimer);
+    QObject::connect(gesture_timer_, &QTimer::timeout, this, [this]() { on_gesture_timer(); });
 }
 
 bool UpQuickBar::is_mapped() const
@@ -89,6 +102,7 @@ std::vector<ModuleSpan> UpQuickBar::module_rects() const
 void UpQuickBar::set_row(const BarRow &row)
 {
     row_ = row;
+    apply_draft_label();
     if (row_.height > 0)
         setFixedHeight(row_.height);
     QPalette palette = this->palette();
@@ -226,7 +240,7 @@ void UpQuickBar::paintEvent(QPaintEvent *)
     auto draw_module = [&](int x, const ModuleView &module) -> int {
         const int start = x;
         const bool chip = !module.background.empty();
-        const bool padded = chip || module.id == "workspace";
+        const bool padded = chip || module.id == "workspace" || module.id == "desk-divider";
         if (padded) {
             const int pad = text_fm.horizontalAdvance(QStringLiteral("  "));
             const QString text = QString::fromUtf8(module.text.c_str());
@@ -310,8 +324,13 @@ void UpQuickBar::mousePressEvent(QMouseEvent *event)
     for (const Hit &hit : hits_) {
         if (!hit.rect.contains(point))
             continue;
+        if (hit.module.id == "desk-divider") {
+            begin_divider_drag(hit.module.workspace_index);
+            actions_->close_popup();
+            return;
+        }
         if (hit.module.id == "workspace") {
-            actions_->focus_workspace(hit.module.workspace_name, hit.module.workspace_index);
+            handle_workspace_press(hit.module, hit.rect);
             actions_->close_popup();
             return;
         }
@@ -329,6 +348,48 @@ void UpQuickBar::mousePressEvent(QMouseEvent *event)
 
 void UpQuickBar::keyPressEvent(QKeyEvent *event)
 {
+    if (event != nullptr && keyboard_edit_) {
+        if (event->key() == Qt::Key_Escape) {
+            draft_.clear();
+            selected_station_ = 0;
+            keyboard_edit_ = false;
+            divider_drag_ = false;
+            chip_.suppress_show = false;
+            clear_chip_gesture();
+            release_bar_mouse();
+            releaseKeyboard();
+            if (actions_ != nullptr) {
+                actions_->end_desk_edit();
+                actions_->close_popup();
+            }
+            update();
+            return;
+        }
+        if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+            if (actions_ != nullptr && selected_station_ >= 1 && selected_station_ <= 9)
+                actions_->rename_desk(selected_station_, draft_);
+            draft_.clear();
+            apply_draft_label();
+            update();
+            return;
+        }
+        if (event->key() == Qt::Key_Backspace) {
+            if (!draft_.empty())
+                draft_.pop_back();
+            apply_draft_label();
+            update();
+            return;
+        }
+        const QString text = event->text();
+        if (text.size() == 1 && text.at(0).unicode() <= 127) {
+            const auto c = static_cast<unsigned char>(text.at(0).unicode());
+            if (desk_name_char(c) && draft_.size() < 24)
+                draft_.push_back(static_cast<char>(c));
+        }
+        apply_draft_label();
+        update();
+        return;
+    }
     if (event != nullptr && event->key() == Qt::Key_Escape && actions_ != nullptr)
         actions_->close_popup();
     else
@@ -337,6 +398,8 @@ void UpQuickBar::keyPressEvent(QKeyEvent *event)
 
 void UpQuickBar::wheelEvent(QWheelEvent *event)
 {
+    if (keyboard_edit_ || row_.desk_editing)
+        return;
     if (event == nullptr || actions_ == nullptr)
         return;
     int delta = event->angleDelta().y();
@@ -357,8 +420,304 @@ void UpQuickBar::wheelEvent(QWheelEvent *event)
     }
 }
 
+void UpQuickBar::grab_bar_mouse()
+{
+    if (mouse_held_)
+        return;
+    grabMouse();
+    mouse_held_ = true;
+}
+
+void UpQuickBar::release_bar_mouse()
+{
+    if (!mouse_held_)
+        return;
+    releaseMouse();
+    mouse_held_ = false;
+}
+
+int UpQuickBar::gesture_elapsed_ms() const
+{
+    const auto elapsed = std::chrono::steady_clock::now() - chip_.started;
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+    if (ms < 0)
+        return 0;
+    if (ms > 1000000)
+        return 1000000;
+    return static_cast<int>(ms);
+}
+
+void UpQuickBar::arm_gesture_timer(int ms, bool hold)
+{
+    timer_holds_ = hold;
+    if (gesture_timer_ == nullptr)
+        return;
+    if (ms < 0)
+        ms = 0;
+    gesture_timer_->start(ms);
+}
+
+void UpQuickBar::clear_chip_gesture()
+{
+    if (gesture_timer_ != nullptr)
+        gesture_timer_->stop();
+    timer_holds_ = false;
+    chip_ = ChipGesture{};
+    setMouseTracking(false);
+}
+
+void UpQuickBar::focus_saved_workspace()
+{
+    if (actions_ == nullptr)
+        return;
+    actions_->focus_workspace(chip_.name, chip_.index);
+}
+
+void UpQuickBar::apply_draft_label()
+{
+    if (!keyboard_edit_ || selected_station_ < 1 || selected_station_ > 9)
+        return;
+    for (ModuleView &module : row_.left) {
+        if (module.id != "workspace")
+            continue;
+        const int station = module.workspace_index >= 1 ? ((module.workspace_index - 1) % 10) + 1 : 0;
+        if (station == selected_station_)
+            module.text = chip_label(selected_station_, draft_);
+    }
+}
+
+void UpQuickBar::select_desk_station(int index)
+{
+    const int station = index >= 1 ? ((index - 1) % 10) + 1 : 0;
+    selected_station_ = station >= 1 && station <= 9 ? station : 0;
+    draft_.clear();
+    apply_draft_label();
+    update();
+}
+
+void UpQuickBar::open_desk_edit()
+{
+    if (gesture_timer_ != nullptr)
+        gesture_timer_->stop();
+    timer_holds_ = false;
+    chip_.show_pending = false;
+    chip_.suppress_show = true;
+    chip_.active = false;
+    keyboard_edit_ = true;
+    setMouseTracking(false);
+    select_desk_station(chip_.index);
+    if (actions_ != nullptr)
+        actions_->begin_desk_edit();
+    grabKeyboard();
+}
+
+void UpQuickBar::begin_chip_press(const ModuleView &module, const QRect &rect)
+{
+    chip_.active = true;
+    chip_.pressed = true;
+    chip_.moved = false;
+    chip_.show_pending = false;
+    chip_.suppress_show = false;
+    chip_.presses = 1;
+    chip_.index = module.workspace_index;
+    chip_.name = module.workspace_name;
+    chip_.rect = rect;
+    chip_.started = std::chrono::steady_clock::now();
+    setMouseTracking(true);
+    grab_bar_mouse();
+    arm_gesture_timer(500, true);
+}
+
+void UpQuickBar::handle_workspace_press(const ModuleView &module, const QRect &rect)
+{
+    const bool editing = keyboard_edit_ || row_.desk_editing;
+    bool gesture = false;
+    if (chip_.active && !chip_.pressed) {
+        const bool same = module.workspace_index == chip_.index;
+        gesture = gesture_enters_edit(chip_.presses + 1, gesture_elapsed_ms(), chip_.moved, same);
+    }
+    const WorkspacePress decision = workspace_press_result(editing, gesture);
+    if (decision == WorkspacePress::Edit) {
+        chip_.index = module.workspace_index;
+        chip_.name = module.workspace_name;
+        chip_.rect = rect;
+        chip_.suppress_show = true;
+        chip_.pressed = true;
+        chip_.presses = 2;
+        grab_bar_mouse();
+        open_desk_edit();
+        return;
+    }
+    if (decision == WorkspacePress::Naming) {
+        if (gesture_timer_ != nullptr)
+            gesture_timer_->stop();
+        chip_.show_pending = false;
+        chip_.active = false;
+        select_desk_station(module.workspace_index);
+        return;
+    }
+    if (chip_.show_pending)
+        focus_saved_workspace();
+    begin_chip_press(module, rect);
+}
+
+void UpQuickBar::on_gesture_timer()
+{
+    const bool hold = timer_holds_;
+    timer_holds_ = false;
+    if (hold) {
+        if (!chip_.pressed || keyboard_edit_ || chip_.suppress_show || chip_.moved)
+            return;
+        if (!chip_.rect.contains(mapFromGlobal(QCursor::pos()))) {
+            chip_.moved = true;
+            return;
+        }
+        int elapsed = gesture_elapsed_ms();
+        if (elapsed < 500)
+            elapsed = 500;
+        if (workspace_press_result(keyboard_edit_ || row_.desk_editing,
+                                   gesture_enters_edit(1, elapsed, false, true))
+            == WorkspacePress::Edit)
+            open_desk_edit();
+        return;
+    }
+    if (!chip_.show_pending || keyboard_edit_ || chip_.suppress_show || row_.desk_editing)
+        return;
+    focus_saved_workspace();
+    clear_chip_gesture();
+}
+
+int UpQuickBar::divider_left_at(const QPoint &point) const
+{
+    const int count = static_cast<int>(divider_chips_.size());
+    if (count < 2)
+        return divider_left_;
+    int left = 0;
+    for (const QRect &rect : divider_chips_) {
+        if (point.x() >= rect.center().x())
+            ++left;
+    }
+    if (left < 1)
+        left = 1;
+    if (left > count - 1)
+        left = count - 1;
+    return left;
+}
+
+void UpQuickBar::update_divider_drag(const QPoint &point, bool commit)
+{
+    const int left = divider_left_at(point);
+    if (!commit && left == divider_left_)
+        return;
+    divider_left_ = left;
+    if (actions_ != nullptr)
+        actions_->preview_divider(divider_index_, divider_left_, commit);
+    if (commit)
+        divider_drag_ = false;
+}
+
+void UpQuickBar::begin_divider_drag(int index)
+{
+    int at = -1;
+    for (int i = 0; i < static_cast<int>(hits_.size()); ++i) {
+        if (hits_[static_cast<std::size_t>(i)].module.id == "desk-divider"
+            && hits_[static_cast<std::size_t>(i)].module.workspace_index == index) {
+            at = i;
+            break;
+        }
+    }
+    if (at < 0)
+        return;
+    std::vector<QRect> left_rects;
+    for (int i = at - 1; i >= 0; --i) {
+        const ModuleView &module = hits_[static_cast<std::size_t>(i)].module;
+        if (module.id == "desk-divider" || module.id != "workspace")
+            break;
+        left_rects.push_back(hits_[static_cast<std::size_t>(i)].rect);
+    }
+    std::reverse(left_rects.begin(), left_rects.end());
+    std::vector<QRect> right_rects;
+    for (int i = at + 1; i < static_cast<int>(hits_.size()); ++i) {
+        const ModuleView &module = hits_[static_cast<std::size_t>(i)].module;
+        if (module.id == "desk-divider" || module.id != "workspace")
+            break;
+        right_rects.push_back(hits_[static_cast<std::size_t>(i)].rect);
+    }
+    if (chip_.show_pending)
+        focus_saved_workspace();
+    if (gesture_timer_ != nullptr)
+        gesture_timer_->stop();
+    chip_.show_pending = false;
+    chip_.active = false;
+    chip_.pressed = false;
+    divider_drag_ = true;
+    divider_index_ = index;
+    divider_chips_ = left_rects;
+    divider_chips_.insert(divider_chips_.end(), right_rects.begin(), right_rects.end());
+    divider_left_ = static_cast<int>(left_rects.size());
+    if (divider_left_ < 1)
+        divider_left_ = 1;
+    const int pair = static_cast<int>(divider_chips_.size());
+    if (pair >= 2 && divider_left_ > pair - 1)
+        divider_left_ = pair - 1;
+    grab_bar_mouse();
+}
+
+void UpQuickBar::mouseMoveEvent(QMouseEvent *event)
+{
+    if (event == nullptr)
+        return;
+    const QPoint point = event->position().toPoint();
+    if (divider_drag_) {
+        update_divider_drag(point, false);
+        return;
+    }
+    if (!chip_.active)
+        return;
+    if (!chip_.rect.contains(point))
+        chip_.moved = true;
+}
+
+void UpQuickBar::mouseReleaseEvent(QMouseEvent *event)
+{
+    if (event == nullptr || event->button() != Qt::LeftButton)
+        return;
+    const QPoint point = event->position().toPoint();
+    if (divider_drag_) {
+        update_divider_drag(point, true);
+        release_bar_mouse();
+        return;
+    }
+    if (!chip_.pressed)
+        return;
+    chip_.pressed = false;
+    release_bar_mouse();
+    if (chip_.suppress_show || keyboard_edit_ || row_.desk_editing)
+        return;
+    if (!chip_.active)
+        return;
+    if (chip_.moved) {
+        clear_chip_gesture();
+        return;
+    }
+    const int elapsed = gesture_elapsed_ms();
+    if (gesture_enters_edit(1, elapsed, false, true)) {
+        open_desk_edit();
+        return;
+    }
+    if (elapsed >= 400) {
+        focus_saved_workspace();
+        clear_chip_gesture();
+        return;
+    }
+    chip_.show_pending = true;
+    arm_gesture_timer(400 - elapsed, false);
+}
+
 bool UpQuickBar::event(QEvent *event)
 {
+    if (event->type() == QEvent::Leave && chip_.active)
+        chip_.moved = true;
     const bool handled = QWidget::event(event);
     if (event->type() == QEvent::WinIdChange && have_rect_)
         write_x11();

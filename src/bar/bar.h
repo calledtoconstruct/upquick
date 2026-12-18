@@ -5,11 +5,15 @@
 #include "x11/atoms.h"
 
 #include <QColor>
+#include <QPoint>
 #include <QRect>
 #include <QWidget>
 
+#include <chrono>
 #include <string>
 #include <vector>
+
+class QTimer;
 
 // The managed top dock. Not override-redirect. No popup.
 class UpQuickBar : public QWidget {
@@ -28,6 +32,8 @@ protected:
     void showEvent(QShowEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
     bool event(QEvent *event) override;
@@ -37,6 +43,21 @@ private:
     void ensure_atoms();
     void write_x11();
     QColor color_from(const std::string &hex, const QColor &fallback) const;
+    void handle_workspace_press(const ModuleView &module, const QRect &rect);
+    void begin_chip_press(const ModuleView &module, const QRect &rect);
+    void open_desk_edit();
+    void select_desk_station(int index);
+    void apply_draft_label();
+    void arm_gesture_timer(int ms, bool hold);
+    void on_gesture_timer();
+    void focus_saved_workspace();
+    void clear_chip_gesture();
+    void grab_bar_mouse();
+    void release_bar_mouse();
+    int gesture_elapsed_ms() const;
+    void begin_divider_drag(int index);
+    void update_divider_drag(const QPoint &point, bool commit);
+    int divider_left_at(const QPoint &point) const;
 
     DockAtoms atoms_{};
     bool atoms_ready_ = false;
@@ -53,4 +74,29 @@ private:
         ModuleView module;
     };
     std::vector<Hit> hits_;
+
+    QTimer *gesture_timer_ = nullptr;
+    bool timer_holds_ = false;
+    bool mouse_held_ = false;
+    struct ChipGesture {
+        bool active = false;
+        bool pressed = false;
+        bool moved = false;
+        bool show_pending = false;
+        bool suppress_show = false;
+        int presses = 0;
+        int index = 0;
+        std::string name;
+        QRect rect;
+        std::chrono::steady_clock::time_point started{};
+    };
+    ChipGesture chip_;
+    // This bar took the keyboard. Other bars paint edit mode and do not grab.
+    bool keyboard_edit_ = false;
+    int selected_station_ = 0;
+    std::string draft_;
+    bool divider_drag_ = false;
+    int divider_index_ = 0;
+    int divider_left_ = 0;
+    std::vector<QRect> divider_chips_;
 };

@@ -415,6 +415,8 @@ void DockController::publish()
     facts.weather_text = weather_.text;
     facts.screen = pin_;
     facts.desk_mode = desk_mode_from_screens(screens_cache_);
+    facts.desk_editing = desk_editing_from_screens(screens_cache_);
+    facts.desk_split = have_split_preview_ ? split_preview_ : desk_split_from_screens(screens_cache_);
     desk_names_from_screens(screens_cache_, facts.desk_names);
     const DeskPlace place = desk_place_for_screen(screens_cache_, pin_);
     facts.desk_base = place.base;
@@ -551,28 +553,63 @@ void DockController::hold_primary_lock()
 
 namespace {
 
-std::string desk_file(const char *name)
+std::string desk_up_dir()
 {
     const char *xdg = std::getenv("XDG_CONFIG_HOME");
-    std::string path;
     if (xdg != nullptr && xdg[0] != '\0')
-        path = std::string(xdg) + "/up/" + name;
-    else {
-        const std::string home = passwd_home();
-        if (home.empty())
-            return {};
-        path = home + "/.config/up/" + name;
-    }
-    std::ifstream in(path);
+        return std::string(xdg) + "/up";
+    const std::string home = passwd_home();
+    if (home.empty())
+        return {};
+    return home + "/.config/up";
+}
+
+std::string desk_file(const char *name)
+{
+    const std::string dir = desk_up_dir();
+    if (dir.empty() || name == nullptr)
+        return {};
+    std::ifstream in(dir + "/" + name);
     if (!in)
         return {};
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
-// Mode, split, and names. A change to any of them refreshes the screens snapshot.
+void ensure_dir(const std::string &dir)
+{
+    if (dir.empty())
+        return;
+    std::string path;
+    for (char c : dir) {
+        path.push_back(c);
+        if (c == '/' && path.size() > 1)
+            mkdir(path.c_str(), 0755);
+    }
+    mkdir(dir.c_str(), 0755);
+}
+
+// One character, 1, while this bar is editing. Removed on Escape.
+void set_desk_editing(bool on)
+{
+    const std::string dir = desk_up_dir();
+    if (dir.empty())
+        return;
+    const std::string path = dir + "/desk-editing";
+    if (!on) {
+        unlink(path.c_str());
+        return;
+    }
+    ensure_dir(dir);
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (out)
+        out << '1';
+}
+
+// Mode, split, names, and editing. A change to any of them refreshes the screens snapshot.
 std::string saved_desk_stamp()
 {
-    return desk_file("desk-mode") + "\n" + desk_file("desk-split") + "\n" + desk_file("desk-names");
+    return desk_file("desk-mode") + "\n" + desk_file("desk-split") + "\n" + desk_file("desk-names") + "\n"
+        + desk_file("desk-editing");
 }
 
 } // namespace
@@ -583,6 +620,8 @@ void DockController::poll_inputs()
     if (!desk_mode_loaded_ || mode != desk_mode_text_) {
         desk_mode_loaded_ = true;
         desk_mode_text_ = mode;
+        if (!split_dragging_)
+            have_split_preview_ = false;
         refresh_screens();
         publish();
     }
@@ -679,6 +718,55 @@ void DockController::run_command(const std::string &id)
     actions_.run(id, passwd_home());
 }
 
+void DockController::begin_desk_edit()
+{
+    set_desk_editing(true);
+    refresh_screens();
+    desk_mode_loaded_ = true;
+    desk_mode_text_ = saved_desk_stamp();
+    publish();
+}
+
+void DockController::end_desk_edit()
+{
+    set_desk_editing(false);
+    split_dragging_ = false;
+    have_split_preview_ = false;
+    split_preview_.clear();
+    refresh_screens();
+    desk_mode_loaded_ = true;
+    desk_mode_text_ = saved_desk_stamp();
+    publish();
+}
+
+void DockController::rename_desk(int station, const std::string &text)
+{
+    const std::vector<std::string> argv = workspace_name_argv(station, text);
+    if (argv.empty())
+        return;
+    actions_.spawn_argv(argv);
+}
+
+void DockController::preview_divider(int index, int left, bool commit)
+{
+    if (!split_dragging_) {
+        split_base_ = have_split_preview_ ? split_preview_ : desk_split_from_screens(screens_cache_);
+        split_dragging_ = true;
+    }
+    split_preview_ = shift_divider(split_base_, index, left);
+    have_split_preview_ = true;
+    publish();
+    if (!commit)
+        return;
+    split_dragging_ = false;
+    const std::vector<std::string> argv = workspace_split_argv(split_preview_);
+    if (argv.empty() || !actions_.spawn_argv(argv)) {
+        have_split_preview_ = false;
+        split_preview_.clear();
+        publish();
+    }
+}
+
 void DockController::focus_workspace(const std::string &name, int index)
 {
     if (actions_.show_workspace(pin_, index))
@@ -688,6 +776,8 @@ void DockController::focus_workspace(const std::string &name, int index)
 
 void DockController::scroll_workspace(int direction)
 {
+    if (desk_editing_from_screens(screens_cache_))
+        return;
     if (!i3_snapshot_.available)
         return;
     if (pin_.empty()) {

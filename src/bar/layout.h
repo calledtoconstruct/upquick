@@ -41,6 +41,8 @@ struct BarRow {
     std::string icon_font_family = kThemeIconFont;
     int font_px = kThemeFontPx;
     int height = kBarHeightPx;
+    // True while desk-editing contains 1. Scroll does nothing, and a chip click names.
+    bool desk_editing = false;
 };
 
 struct BarFacts {
@@ -68,6 +70,10 @@ struct BarFacts {
     // base 0 keeps the row to workspaces i3 has already created.
     int desk_base = 0;
     int desk_count = 9;
+    // True when the screens snapshot says editing. Single then paints every number.
+    bool desk_editing = false;
+    // One count per output. Single edit mode draws a divider between these groups.
+    std::vector<int> desk_split;
 };
 
 // Primary outputs come first. Separate uses index * 10 + 1 and count 9.
@@ -90,6 +96,26 @@ inline std::string canonical_desk_mode(const std::string &saved)
 
 // "3", or "3 Mail" when the name is not empty.
 std::string chip_label(int station, const std::string &name);
+
+// Even split. Base is 9 / n, and the first 9 % n outputs get one extra.
+// A tenth output is 0. Fewer than one output is empty.
+std::vector<int> equal_split(int outputs);
+// Moves the divider at index. left is the new size of the group on its left.
+// The two groups that share it stay at least 1. Every other group stays put.
+std::vector<int> shift_divider(const std::vector<int> &counts, int index, int left);
+// A second press at or under 400ms on the same chip, or one press held at least 500ms.
+// Either one has to stay on that chip. A drag is not a hold.
+bool gesture_enters_edit(int presses, int elapsed_ms, bool moved, bool same_chip);
+
+enum class WorkspacePress { Show, Edit, Naming };
+
+// Edit when the gesture matches and the bar is not already editing.
+// Naming when it is already editing. Show is an ordinary click.
+WorkspacePress workspace_press_result(bool editing, bool gesture);
+// True when the screens snapshot contains "editing": true.
+bool desk_editing_from_screens(const std::string &screens);
+// The snapshot's split array. Empty when that array is missing.
+std::vector<int> desk_split_from_screens(const std::string &screens);
 // Blends each channel of color toward the other color. Rounds half up.
 std::string mix_hex(const std::string &color, const std::string &toward, int toward_percent);
 // Copies names for stations 1 through 9 from the screens snapshot. Index 0 stays empty.
@@ -122,6 +148,21 @@ public:
     // False keeps today's click: card slots do nothing, battery and memory only close.
     virtual bool slot_loaded(const std::string &) { return false; }
     virtual void activate_slot(const std::string &) {}
+    // The bar that saw the gesture. Other bars only notice the file.
+    virtual void begin_desk_edit() {}
+    virtual void end_desk_edit() {}
+    virtual void rename_desk(int station, const std::string &text)
+    {
+        (void)station;
+        (void)text;
+    }
+    // commit false previews. commit true spawns the split.
+    virtual void preview_divider(int index, int left, bool commit)
+    {
+        (void)index;
+        (void)left;
+        (void)commit;
+    }
 };
 
 std::string weather_label(bool available, const std::string &text);

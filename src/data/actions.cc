@@ -219,6 +219,62 @@ std::vector<std::string> workspace_show_argv(const std::string &output, int inde
     return {"/usr/local/bin/up-desk", "show", output, std::to_string(index)};
 }
 
+namespace {
+
+std::string trimmed_name(const std::string &text)
+{
+    std::size_t begin = 0;
+    std::size_t end = text.size();
+    while (begin < end && (text[begin] == ' ' || text[begin] == '\t'))
+        ++begin;
+    while (end > begin && (text[end - 1] == ' ' || text[end - 1] == '\t'))
+        --end;
+    return text.substr(begin, end - begin);
+}
+
+bool name_text_ok(const std::string &text)
+{
+    if (text.empty() || text.size() > 24)
+        return false;
+    for (unsigned char c : text) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' '
+            || c == '-';
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
+} // namespace
+
+std::vector<std::string> workspace_name_argv(int station, const std::string &text)
+{
+    if (station < 1 || station > 9)
+        return {};
+    const std::string trimmed = trimmed_name(text);
+    if (trimmed.empty())
+        return {"/usr/local/bin/up-desk", "name", std::to_string(station)};
+    if (!name_text_ok(trimmed))
+        return {};
+    return {"/usr/local/bin/up-desk", "name", std::to_string(station), trimmed};
+}
+
+std::vector<std::string> workspace_split_argv(const std::vector<int> &counts)
+{
+    int sum = 0;
+    for (int count : counts) {
+        if (count < 1)
+            return {};
+        sum += count;
+    }
+    if (sum != 9)
+        return {};
+    std::vector<std::string> argv = {"/usr/local/bin/up-desk", "split"};
+    for (int count : counts)
+        argv.push_back(std::to_string(count));
+    return argv;
+}
+
 std::string passwd_home()
 {
     const passwd *entry = getpwuid(getuid());
@@ -296,10 +352,9 @@ bool ActionRunner::request(const ShellRequest &req)
     return true;
 }
 
-bool ActionRunner::show_workspace(const std::string &output, int index)
+bool ActionRunner::spawn_argv(const std::vector<std::string> &argv)
 {
-    const std::vector<std::string> argv = workspace_show_argv(output, index);
-    if (argv.empty())
+    if (argv.empty() || argv_uses_shell(argv))
         return false;
     recorded.push_back(argv);
     if (hook != nullptr) {
@@ -313,6 +368,11 @@ bool ActionRunner::show_workspace(const std::string &output, int index)
         child_pids_.push_back(pid);
     ++posix_spawns;
     return true;
+}
+
+bool ActionRunner::show_workspace(const std::string &output, int index)
+{
+    return spawn_argv(workspace_show_argv(output, index));
 }
 
 bool ActionRunner::run(const std::string &id, const std::string &home)

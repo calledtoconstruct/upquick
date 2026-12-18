@@ -32,6 +32,14 @@ std::string passwd_home();
 // and output is non-empty. The number has no leading zeros.
 std::vector<std::string> workspace_show_argv(const std::string &output, int index);
 
+// /usr/local/bin/up-desk name STATION TEXT. Station is 1 through 9.
+// Empty text, after trim, omits TEXT. A station outside 1 through 9, or text
+// outside the name rule, is an empty argv.
+std::vector<std::string> workspace_name_argv(int station, const std::string &text);
+
+// /usr/local/bin/up-desk split COUNTS. Empty when a count is below 1 or the sum is not 9.
+std::vector<std::string> workspace_split_argv(const std::vector<int> &counts);
+
 enum class CommandKind { Unknown, Unbound, Spawn, Internal };
 
 // Records every argv it accepts. posix_spawnp runs only when hook is null.
@@ -53,6 +61,9 @@ public:
     bool run(const std::string &id, const std::string &home);
     // Records the show argv. A hook does not spawn. False when the argv is empty.
     bool show_workspace(const std::string &output, int index);
+    // Records argv and spawns it with no shell. A hook does not spawn.
+    // False when argv is empty or names a shell. Empty argv is not recorded.
+    bool spawn_argv(const std::vector<std::string> &argv);
     // Records argv. posix_spawnp runs only for Spawn when hook is null.
     // Internal records and does not spawn.
     bool request(const ShellRequest &req);

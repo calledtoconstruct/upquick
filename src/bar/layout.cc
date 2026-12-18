@@ -262,6 +262,16 @@ std::vector<int> single_split(const JsonValue &root, int outputs)
             return counts;
         counts.clear();
     }
+    return equal_split(outputs);
+}
+
+} // namespace
+
+std::vector<int> equal_split(int outputs)
+{
+    std::vector<int> counts;
+    if (outputs < 1)
+        return counts;
     const int base = 9 / outputs;
     const int extra = 9 % outputs;
     for (int i = 0; i < outputs; ++i)
@@ -269,7 +279,43 @@ std::vector<int> single_split(const JsonValue &root, int outputs)
     return counts;
 }
 
-} // namespace
+std::vector<int> shift_divider(const std::vector<int> &counts, int index, int left)
+{
+    if (index < 0 || index + 1 >= static_cast<int>(counts.size()))
+        return counts;
+    const int pair = counts[static_cast<std::size_t>(index)] + counts[static_cast<std::size_t>(index + 1)];
+    if (pair < 2)
+        return counts;
+    int next = left;
+    if (next < 1)
+        next = 1;
+    if (next > pair - 1)
+        next = pair - 1;
+    std::vector<int> shifted = counts;
+    shifted[static_cast<std::size_t>(index)] = next;
+    shifted[static_cast<std::size_t>(index + 1)] = pair - next;
+    return shifted;
+}
+
+bool gesture_enters_edit(int presses, int elapsed_ms, bool moved, bool same_chip)
+{
+    if (moved || !same_chip || elapsed_ms < 0)
+        return false;
+    if (presses == 2 && elapsed_ms <= 400)
+        return true;
+    if (presses == 1 && elapsed_ms >= 500)
+        return true;
+    return false;
+}
+
+WorkspacePress workspace_press_result(bool editing, bool gesture)
+{
+    if (editing)
+        return WorkspacePress::Naming;
+    if (gesture)
+        return WorkspacePress::Edit;
+    return WorkspacePress::Show;
+}
 
 std::string chip_label(int station, const std::string &name)
 {
@@ -378,6 +424,34 @@ DeskPlace desk_place_for_screen(const std::string &screens, const std::string &s
     return place;
 }
 
+bool desk_editing_from_screens(const std::string &screens)
+{
+    JsonValue root;
+    if (!json_parse(screens, &root) || root.type != JsonValue::Type::Object)
+        return false;
+    const JsonValue *editing = root.find("editing");
+    if (editing == nullptr)
+        return false;
+    return editing->as_bool(false);
+}
+
+std::vector<int> desk_split_from_screens(const std::string &screens)
+{
+    JsonValue root;
+    if (!json_parse(screens, &root) || root.type != JsonValue::Type::Object)
+        return {};
+    const JsonValue *split = root.find("split");
+    if (split == nullptr || split->type != JsonValue::Type::Array)
+        return {};
+    std::vector<int> counts;
+    for (const JsonValue &item : split->array) {
+        if (item.type != JsonValue::Type::Number)
+            return {};
+        counts.push_back(item.as_int(0));
+    }
+    return counts;
+}
+
 std::string desk_mode_from_screens(const std::string &screens)
 {
     JsonValue root;
@@ -454,6 +528,7 @@ BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plug
         theme.icon_font_family.empty() ? std::string(kThemeIconFont) : theme.icon_font_family;
     row.font_px = theme.font_size > 0 ? theme.font_size : kThemeFontPx;
     row.height = kBarHeightPx;
+    row.desk_editing = facts.desk_editing;
 
     row.left.push_back(plain("system-menu", kIconMenu, "", row.accent, row.accent));
 
@@ -511,7 +586,56 @@ BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plug
             }
             row.left.push_back(module);
         };
-        if (pinned) {
+        const bool single_edit = facts.desk_editing && painted == "single";
+        auto add_edit_number = [&](int number) {
+            const I3Workspace *on_screen = nullptr;
+            const I3Workspace *elsewhere = nullptr;
+            for (const I3Workspace &candidate : ordered) {
+                if (candidate.index != number)
+                    continue;
+                if (facts.screen.empty() || candidate.output == facts.screen)
+                    on_screen = &candidate;
+                else if (elsewhere == nullptr)
+                    elsewhere = &candidate;
+            }
+            if (on_screen != nullptr) {
+                add_chip(number, on_screen);
+                return;
+            }
+            if (elsewhere != nullptr) {
+                I3Workspace quiet = *elsewhere;
+                quiet.visible = false;
+                quiet.focused = false;
+                add_chip(number, &quiet);
+                return;
+            }
+            add_chip(number, nullptr);
+        };
+        if (single_edit) {
+            const std::vector<int> groups = facts.desk_split.empty() ? std::vector<int>{9} : facts.desk_split;
+            int number = 1;
+            int divider_index = 0;
+            for (std::size_t group = 0; group < groups.size() && number <= 9; ++group) {
+                if (group > 0) {
+                    ModuleView divider;
+                    divider.id = "desk-divider";
+                    divider.text = "|";
+                    divider.text_color = row.accent;
+                    divider.workspace_index = divider_index;
+                    row.left.push_back(divider);
+                    ++divider_index;
+                }
+                int count = groups[group];
+                if (count < 0)
+                    count = 0;
+                for (int step = 0; step < count && number <= 9; ++step, ++number)
+                    add_edit_number(number);
+            }
+            while (number <= 9) {
+                add_edit_number(number);
+                ++number;
+            }
+        } else if (pinned) {
             for (int step = 0; step < span; ++step) {
                 const int index = facts.desk_base + step;
                 const I3Workspace *workspace = nullptr;

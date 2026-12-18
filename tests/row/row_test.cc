@@ -1086,6 +1086,78 @@ void check_screen_workspaces()
     expect(floats[0].occupied, "a floating window occupies the workspace", __LINE__);
 }
 
+void check_desk_edit()
+{
+    expect(equal_split(1) == std::vector<int>({9}), "one screen gets all nine", __LINE__);
+    expect(equal_split(2) == std::vector<int>({5, 4}), "two screens start 5 and 4", __LINE__);
+    expect(equal_split(10).size() == 10 && equal_split(10)[0] == 1 && equal_split(10)[8] == 1
+               && equal_split(10)[9] == 0,
+           "a tenth screen gets no workspace", __LINE__);
+    expect(shift_divider({5, 4}, 0, 9) == std::vector<int>({8, 1}),
+           "a divider cannot empty a monitor", __LINE__);
+    expect(shift_divider({3, 3, 3}, 0, 4) == std::vector<int>({4, 2, 3}),
+           "the other divider stays put", __LINE__);
+    expect(gesture_enters_edit(2, 400, false, true), "a double-click within 400ms", __LINE__);
+    expect(!gesture_enters_edit(2, 401, false, true), "a later second click is a normal click", __LINE__);
+    expect(gesture_enters_edit(1, 500, false, true), "a hold of 500ms", __LINE__);
+    expect(!gesture_enters_edit(1, 500, true, true), "a drag is not a long-press", __LINE__);
+    expect(workspace_press_result(false, true) == WorkspacePress::Edit,
+           "opening edit mode does not show the workspace", __LINE__);
+    expect(workspace_press_result(true, false) == WorkspacePress::Naming,
+           "a click while editing selects a name", __LINE__);
+    const std::vector<std::string> named = workspace_name_argv(3, "Mail");
+    expect(named.size() == 4 && named[2] == "3" && named[3] == "Mail", "a name spawns up-desk name", __LINE__);
+    expect(workspace_name_argv(3, "Mail/Box").empty(), "a slash is not a name", __LINE__);
+    const std::vector<std::string> cleared = workspace_name_argv(3, "   ");
+    expect(cleared.size() == 3 && cleared[2] == "3", "empty text omits the name", __LINE__);
+    const std::vector<std::string> split = workspace_split_argv({6, 3});
+    expect(split.size() == 4 && split[2] == "6" && split[3] == "3", "a split spawns up-desk split", __LINE__);
+    expect(workspace_split_argv({9, 0}).empty(), "an empty group does not spawn", __LINE__);
+
+    BarFacts facts;
+    facts.theme = default_theme(1);
+    facts.i3.available = true;
+    facts.i3.mode = "default";
+    facts.screen = "HDMI-1";
+    facts.desk_mode = "single";
+    facts.desk_editing = true;
+    facts.desk_split = {5, 4};
+    facts.desk_base = 1;
+    facts.desk_count = 5;
+    facts.desk_names[3] = "Mail";
+    const BarRow editing = build_bar_row(facts);
+    const std::vector<std::string> numbers = texts_of(editing.left, "workspace");
+    expect(numbers == std::vector<std::string>({"1", "2", "3 Mail", "4", "5", "6", "7", "8", "9"}),
+           "single edit mode paints every number", __LINE__);
+    int divider_at = -1;
+    int divider_index = -1;
+    int seen = 0;
+    int dividers = 0;
+    for (const ModuleView &module : editing.left) {
+        if (module.id == "workspace")
+            ++seen;
+        if (module.id == "desk-divider") {
+            ++dividers;
+            divider_at = seen;
+            divider_index = module.workspace_index;
+        }
+    }
+    expect_int(dividers, 1, "single edit mode paints one divider for two groups", __LINE__);
+    expect_int(divider_at, 5, "the divider sits between 5 and 6", __LINE__);
+    expect_int(divider_index, 0, "the first divider is index 0", __LINE__);
+
+    facts.desk_mode = "separate";
+    facts.desk_editing = true;
+    facts.desk_base = 11;
+    facts.desk_count = 9;
+    facts.desk_split.clear();
+    const BarRow separate = build_bar_row(facts);
+    const std::vector<std::string> own = texts_of(separate.left, "workspace");
+    expect(own.size() == 9, "separate edit mode keeps nine chips", __LINE__);
+    expect(own.size() == 9 && own[2] == "3 Mail", "separate edit mode keeps that screen's name", __LINE__);
+    expect(find_id(separate.left, "desk-divider") == nullptr, "separate edit mode has no divider", __LINE__);
+}
+
 } // namespace
 
 int main()
@@ -1101,6 +1173,7 @@ int main()
     check_station_row();
     check_second_screen();
     check_screen_workspaces();
+    check_desk_edit();
     check_absent_hardware();
     if (g_failures != 0) {
         std::fprintf(stderr, "upquick: row_test %d failed\n", g_failures);

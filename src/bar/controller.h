@@ -54,6 +54,10 @@ public:
     void popup_settled(int content_width, int content_height) override;
     bool slot_loaded(const std::string &id) override;
     void activate_slot(const std::string &slot) override;
+    void begin_desk_edit() override;
+    void end_desk_edit() override;
+    void rename_desk(int station, const std::string &text) override;
+    void preview_divider(int index, int left, bool commit) override;
     void open_page(const std::string &page);
 
 private:
@@ -113,6 +117,10 @@ private:
     std::string desk_mode_text_;
     int desk_base_ = 0;
     int desk_count_ = 10;
+    bool split_dragging_ = false;
+    bool have_split_preview_ = false;
+    std::vector<int> split_base_;
+    std::vector<int> split_preview_;
     int pin_child_ = -1;
     ProcessLock primary_lock_;
     bool primary_held_ = false;
