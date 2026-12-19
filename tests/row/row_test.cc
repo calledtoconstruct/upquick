@@ -953,6 +953,28 @@ void check_second_screen()
            "another screen leaves the signal when no screen is focused", __LINE__);
     expect(!bar_takes_session_signal("eDP-1", "HDMI-1", true),
            "a screen that is not focused leaves the signal", __LINE__);
+
+    I3Workspace one;
+    one.index = 1;
+    one.output = "Virtual-1";
+    one.focused = true;
+    one.visible = true;
+    I3Workspace two;
+    two.index = 2;
+    two.output = "Virtual-2";
+    two.visible = true;
+    I3Workspace fifteen;
+    fifteen.index = 15;
+    fifteen.output = "Virtual-3";
+    fifteen.visible = true;
+    const std::vector<I3Workspace> showing = {one, two, fifteen};
+    expect_int(desk_showing_index("Virtual-1", showing), 1,
+               "the focused screen selects the focused workspace", __LINE__);
+    expect_int(desk_showing_index("Virtual-2", showing), 2,
+               "another screen selects the workspace it is showing", __LINE__);
+    expect_int(desk_showing_index("", showing), 1, "an empty pin selects the focused workspace", __LINE__);
+    expect_int(desk_showing_index("Virtual-9", showing), 0, "a screen with no workspace selects none",
+               __LINE__);
 }
 
 void check_screen_workspaces()
@@ -1176,14 +1198,58 @@ void check_desk_edit()
     facts.desk_editing = true;
     facts.desk_base = 11;
     facts.desk_count = 10;
-    facts.desk_split.clear();
+    facts.desk_split = {10, 10};
+    facts.desk_names[13] = "Code";
     const BarRow separate = build_bar_row(facts);
     const std::vector<std::string> own = texts_of(separate.left, "workspace");
-    expect(own.size() == 10, "separate edit mode keeps this screen's ten chips", __LINE__);
-    expect(own.size() == 10 && own[2] == "3", "separate edit mode does not reuse workspace 3's name", __LINE__);
-    expect(own.size() == 10 && own[9] == "10", "the tenth chip is labeled 10", __LINE__);
-    expect(find_id(separate.left, "desk-divider") == nullptr, "separate edit mode has no divider", __LINE__);
+    std::vector<std::string> local;
+    for (int n = 1; n <= 10; ++n)
+        local.push_back(n == 3 ? "3 Mail" : std::to_string(n));
+    for (int n = 1; n <= 10; ++n)
+        local.push_back(n == 3 ? "3 Code" : std::to_string(n));
+    expect(own == local, "separate edit mode paints every group from 1", __LINE__);
+    int separate_dividers = 0;
+    int separate_at = -1;
+    int separate_seen = 0;
+    for (const ModuleView &module : separate.left) {
+        if (module.id == "workspace")
+            ++separate_seen;
+        if (module.id == "desk-divider") {
+            ++separate_dividers;
+            separate_at = separate_seen;
+        }
+    }
+    expect_int(separate_dividers, 1, "separate edit mode paints one divider for two groups", __LINE__);
+    expect_int(separate_at, 10, "the separate divider sits between the two groups", __LINE__);
     expect(separate.right.empty(), "separate edit mode hides the status chips", __LINE__);
+
+    facts.desk_split = {7, 5, 8};
+    facts.desk_names[13].clear();
+    const BarRow before = build_bar_row(facts);
+    const std::vector<std::string> before_labels = texts_of(before.left, "workspace");
+    expect(before_labels.size() == 20 && before_labels[6] == "7" && before_labels[7] == "1"
+               && before_labels[11] == "5" && before_labels[12] == "1",
+           "separate edit starts each group at 1", __LINE__);
+    facts.desk_split = {6, 6, 8};
+    const BarRow after = build_bar_row(facts);
+    const std::vector<std::string> after_labels = texts_of(after.left, "workspace");
+    expect(after_labels.size() == 20 && after_labels[5] == "6" && after_labels[6] == "1"
+               && after_labels[11] == "6" && after_labels[12] == "1",
+           "moving a separate divider renumbers each group from 1", __LINE__);
+    facts.desk_mode = "single";
+    facts.desk_split = {7, 5, 8};
+    const std::vector<std::string> single_before = texts_of(build_bar_row(facts).left, "workspace");
+    facts.desk_split = {6, 6, 8};
+    const std::vector<std::string> single_after = texts_of(build_bar_row(facts).left, "workspace");
+    expect(single_before.size() == 20 && single_after.size() == 20 && single_before[6] == "7"
+               && single_after[6] == "7" && single_after[7] == "8",
+           "moving a single divider leaves the true numbers unchanged", __LINE__);
+    expect_int(desk_group_number("separate", {7, 5, 8}, 7), 7,
+               "workspace 7 is chip 7 of the first separate group", __LINE__);
+    expect_int(desk_group_number("separate", {6, 6, 8}, 7), 1,
+               "after the first divider moves, workspace 7 is chip 1 of the next group", __LINE__);
+    expect_int(desk_group_number("single", {6, 6, 8}, 7), 7,
+               "single keeps the true number after the divider moves", __LINE__);
     facts.desk_editing = false;
     const BarRow restored = build_bar_row(facts);
     expect(find_id(restored.right, "cpu") != nullptr, "leaving edit mode brings the status chips back", __LINE__);
@@ -1353,6 +1419,88 @@ void check_next_desk_chip()
     expect_int(next_desk_workspace(alone, 12), 12, "one chip wraps to itself", __LINE__);
 }
 
+bool same_focus(const DeskFocus &focus, DeskFocusKind kind, int index)
+{
+    return focus.kind == kind && focus.index == index;
+}
+
+void check_desk_divider_focus()
+{
+    ModuleView five;
+    five.id = "workspace";
+    five.workspace_index = 5;
+    ModuleView divider;
+    divider.id = "desk-divider";
+    divider.workspace_index = 0;
+    ModuleView six;
+    six.id = "workspace";
+    six.workspace_index = 6;
+    ModuleView second;
+    second.id = "desk-divider";
+    second.workspace_index = 1;
+    ModuleView seven;
+    seven.id = "workspace";
+    seven.workspace_index = 7;
+    const std::vector<ModuleView> grouped{five, divider, six, second, seven};
+
+    DeskFocus chip;
+    chip.kind = DeskFocusKind::Chip;
+    chip.index = 5;
+    const DeskFocus after_five = next_desk_focus(grouped, chip);
+    expect(same_focus(after_five, DeskFocusKind::Divider, 0), "Tab from 5 lands on the first divider",
+           __LINE__);
+
+    DeskFocus first_line;
+    first_line.kind = DeskFocusKind::Divider;
+    first_line.index = 0;
+    const DeskFocus after_line = next_desk_focus(grouped, first_line);
+    expect(same_focus(after_line, DeskFocusKind::Chip, 6), "Tab from the first divider lands on 6", __LINE__);
+
+    DeskFocus last;
+    last.kind = DeskFocusKind::Chip;
+    last.index = 7;
+    const DeskFocus wrapped = next_desk_focus(grouped, last);
+    expect(same_focus(wrapped, DeskFocusKind::Chip, 5), "Tab after the last chip wraps to 5", __LINE__);
+
+    DeskFocus missing;
+    const DeskFocus start = next_desk_focus(grouped, missing);
+    expect(same_focus(start, DeskFocusKind::Chip, 5), "a missing selection starts at the first stop", __LINE__);
+
+    const DeskFocus empty = next_desk_focus({}, chip);
+    expect(same_focus(empty, DeskFocusKind::None, 0), "an empty row has no stop", __LINE__);
+
+    ModuleView eleven;
+    eleven.id = "workspace";
+    eleven.workspace_index = 11;
+    ModuleView twelve;
+    twelve.id = "workspace";
+    twelve.workspace_index = 12;
+    const std::vector<ModuleView> separate{eleven, twelve};
+    DeskFocus twelve_focus;
+    twelve_focus.kind = DeskFocusKind::Chip;
+    twelve_focus.index = 12;
+    const DeskFocus separate_next = next_desk_focus(separate, twelve_focus);
+    expect(same_focus(separate_next, DeskFocusKind::Chip, 11),
+           "Separate Tab still wraps chips when there is no divider", __LINE__);
+
+    const std::vector<int> counts = desk_split_from_row(grouped);
+    expect(counts == std::vector<int>({1, 1, 1}), "the painted groups are the split the arrows move",
+           __LINE__);
+    expect_int(desk_divider_nudge({7, 5, 8}, 0, -1), 6, "Left moves the first divider one workspace left",
+               __LINE__);
+    expect_int(desk_divider_nudge({7, 5, 8}, 0, 1), 8, "Right moves the first divider one workspace right",
+               __LINE__);
+    expect_int(desk_divider_nudge({7, 5, 8}, 1, -1), 4, "Left moves the second divider one workspace left",
+               __LINE__);
+    expect_int(desk_divider_nudge({1, 5, 8}, 0, -1), 1, "Left stops when the left group is already 1",
+               __LINE__);
+    expect_int(desk_divider_nudge({7, 1, 8}, 1, -1), 1, "Left stops when the group left of the second divider is 1",
+               __LINE__);
+    expect_int(desk_divider_nudge({7, 5, 1}, 1, 1), 5, "Right stops when the right group is already 1",
+               __LINE__);
+    expect_int(desk_divider_nudge({7, 5, 8}, 3, -1), 0, "a missing divider does not move", __LINE__);
+}
+
 } // namespace
 
 int main()
@@ -1376,6 +1524,7 @@ int main()
     check_desk_chip_marks();
     check_desk_pointer();
     check_next_desk_chip();
+    check_desk_divider_focus();
     check_absent_hardware();
     if (g_failures != 0) {
         std::fprintf(stderr, "upquick: row_test %d failed\n", g_failures);

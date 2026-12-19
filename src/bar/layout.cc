@@ -268,6 +268,23 @@ std::vector<int> single_split(const JsonValue &root, int outputs)
 
 } // namespace
 
+int desk_group_number(const std::string &mode, const std::vector<int> &split, int index)
+{
+    if (index < 1)
+        return 0;
+    if (canonical_desk_mode(mode) == "single")
+        return index;
+    int start = 1;
+    for (int count : split) {
+        if (count < 1)
+            continue;
+        if (index >= start && index < start + count)
+            return index - start + 1;
+        start += count;
+    }
+    return 0;
+}
+
 std::vector<int> equal_split(int outputs)
 {
     std::vector<int> counts;
@@ -337,6 +354,82 @@ int next_desk_workspace(const std::vector<ModuleView> &modules, int selected_ind
             return modules[static_cast<std::size_t>(i)].workspace_index;
     }
     return modules[static_cast<std::size_t>(first)].workspace_index;
+}
+
+namespace {
+
+bool desk_focus_stop(const ModuleView &module)
+{
+    return module.id == "workspace" || module.id == "desk-divider";
+}
+
+DeskFocus desk_focus_of(const ModuleView &module)
+{
+    DeskFocus focus;
+    focus.kind = module.id == "desk-divider" ? DeskFocusKind::Divider : DeskFocusKind::Chip;
+    focus.index = module.workspace_index;
+    return focus;
+}
+
+} // namespace
+
+DeskFocus next_desk_focus(const std::vector<ModuleView> &modules, DeskFocus current)
+{
+    int first = -1;
+    int selected = -1;
+    const int count = static_cast<int>(modules.size());
+    for (int i = 0; i < count; ++i) {
+        const ModuleView &module = modules[static_cast<std::size_t>(i)];
+        if (!desk_focus_stop(module))
+            continue;
+        if (first < 0)
+            first = i;
+        if (selected < 0 && current.kind != DeskFocusKind::None) {
+            const DeskFocus here = desk_focus_of(module);
+            if (here.kind == current.kind && here.index == current.index)
+                selected = i;
+        }
+    }
+    if (first < 0)
+        return {};
+    if (selected < 0)
+        return desk_focus_of(modules[static_cast<std::size_t>(first)]);
+    for (int i = selected + 1; i < count; ++i) {
+        if (desk_focus_stop(modules[static_cast<std::size_t>(i)]))
+            return desk_focus_of(modules[static_cast<std::size_t>(i)]);
+    }
+    return desk_focus_of(modules[static_cast<std::size_t>(first)]);
+}
+
+std::vector<int> desk_split_from_row(const std::vector<ModuleView> &modules)
+{
+    std::vector<int> counts;
+    int group = 0;
+    bool saw = false;
+    for (const ModuleView &module : modules) {
+        if (module.id == "workspace") {
+            ++group;
+            saw = true;
+            continue;
+        }
+        if (module.id != "desk-divider")
+            continue;
+        counts.push_back(group);
+        group = 0;
+        saw = true;
+    }
+    if (saw)
+        counts.push_back(group);
+    return counts;
+}
+
+int desk_divider_nudge(const std::vector<int> &counts, int divider_index, int direction)
+{
+    if (divider_index < 0 || divider_index + 1 >= static_cast<int>(counts.size()))
+        return 0;
+    const int left = counts[static_cast<std::size_t>(divider_index)];
+    const std::vector<int> shifted = shift_divider(counts, divider_index, left + direction);
+    return shifted[static_cast<std::size_t>(divider_index)];
 }
 
 WorkspacePress workspace_press_result(bool editing, bool gesture)
@@ -613,6 +706,20 @@ bool bar_takes_session_signal(const std::string &pin, const std::string &focused
     return false;
 }
 
+int desk_showing_index(const std::string &pin, const std::vector<I3Workspace> &workspaces)
+{
+    int visible = 0;
+    for (const I3Workspace &workspace : workspaces) {
+        if (!pin.empty() && workspace.output != pin)
+            continue;
+        if (workspace.focused && workspace.index > 0)
+            return workspace.index;
+        if (workspace.visible && visible == 0 && workspace.index > 0)
+            visible = workspace.index;
+    }
+    return visible;
+}
+
 ClickResult module_click(const std::string &id)
 {
     ClickResult result;
@@ -670,6 +777,7 @@ BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plug
     row.desk_editing = facts.desk_editing;
     row.desk_mode = canonical_desk_mode(facts.desk_mode);
     row.desk_base = facts.desk_base;
+    row.desk_split = facts.desk_split;
     for (int index = 0; index < 100; ++index)
         row.desk_names[index] = facts.desk_names[index];
 
@@ -696,7 +804,9 @@ BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plug
         auto add_chip = [&](int index, const I3Workspace *workspace) {
             ModuleView module;
             module.id = "workspace";
-            const int shown = desk_shown_number(painted, facts.desk_base, index);
+            const int shown = facts.desk_editing
+                ? desk_group_number(painted, facts.desk_split.empty() ? equal_split(1) : facts.desk_split, index)
+                : desk_shown_number(painted, facts.desk_base, index);
             std::string name;
             if (desk_name_index_ok(index))
                 name = facts.desk_names[index];
@@ -728,7 +838,7 @@ BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plug
             }
             row.left.push_back(module);
         };
-        const bool single_edit = facts.desk_editing && painted == "single";
+        const bool pool_edit = facts.desk_editing;
         auto add_edit_number = [&](int number) {
             const I3Workspace *on_screen = nullptr;
             const I3Workspace *elsewhere = nullptr;
@@ -753,7 +863,7 @@ BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plug
             }
             add_chip(number, nullptr);
         };
-        if (single_edit) {
+        if (pool_edit) {
             const std::vector<int> groups = facts.desk_split.empty() ? equal_split(1) : facts.desk_split;
             int number = 1;
             int divider_index = 0;

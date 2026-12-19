@@ -75,6 +75,23 @@ int signal_pick(const std::string &title)
     return wait_for_pick();
 }
 
+int signal_desk_edit()
+{
+    bool busy = false;
+    ProcessLock lock;
+    if (!lock.acquire_immediate(&busy)) {
+        if (!busy) {
+            std::fprintf(stderr, "upquick: lock busy\n");
+            return 1;
+        }
+        if (!upquick_write_runtime("desk-edit", "1\n"))
+            return 1;
+        return 0;
+    }
+    std::fprintf(stderr, "upquick: no bar is running\n");
+    return 1;
+}
+
 int signal_menu(const std::string &page)
 {
     bool busy = false;
@@ -115,7 +132,7 @@ int main(int argc, char **argv)
     setenv("QT_SCALE_FACTOR", "1", 1);
     QCoreApplication::setAttribute(Qt::AA_Use96Dpi);
 
-    enum class Mode { Bar, Menu, Pick };
+    enum class Mode { Bar, Menu, Pick, DeskEdit };
     Mode mode = Mode::Bar;
     std::string extra;
     for (int i = 1; i < argc; ++i) {
@@ -128,12 +145,16 @@ int main(int argc, char **argv)
             mode = Mode::Pick;
             if (i + 1 < argc && argv[i + 1] != nullptr)
                 extra = argv[++i];
+        } else if (arg == "--desk-edit") {
+            mode = Mode::DeskEdit;
         }
     }
     if (mode == Mode::Pick)
         return signal_pick(extra);
     if (mode == Mode::Menu)
         return signal_menu(extra);
+    if (mode == Mode::DeskEdit)
+        return signal_desk_edit();
 
     ProcessLock lock;
     if (!lock.acquire()) {

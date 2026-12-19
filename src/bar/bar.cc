@@ -314,6 +314,14 @@ void UpQuickBar::paintEvent(QPaintEvent *)
                     if (piece.width > 0 && piece.height > 0)
                         painter.fillRect(QRect(piece.x, piece.y, piece.width, piece.height), mark);
                 }
+            } else if (module.id == "desk-divider" && keyboard_edit_
+                       && module.workspace_index == selected_divider_) {
+                const QColor mark = color_from(row_.accent, accent);
+                for (const DeskPaintRect &piece :
+                     desk_chip_marks(DeskChipFrame::Naming, x, width, height(), 0, false)) {
+                    if (piece.width > 0 && piece.height > 0)
+                        painter.fillRect(QRect(piece.x, piece.y, piece.width, piece.height), mark);
+                }
             }
             hits_.push_back(Hit{QRect(start, 0, width, height()), module});
             return x + width;
@@ -390,7 +398,21 @@ void UpQuickBar::mousePressEvent(QMouseEvent *event)
         if (!hit.rect.contains(point))
             continue;
         if (hit.module.id == "desk-divider") {
-            begin_divider_drag(hit.module.workspace_index);
+            if (chip_.show_pending)
+                focus_saved_workspace();
+            if (gesture_timer_ != nullptr)
+                gesture_timer_->stop();
+            chip_.show_pending = false;
+            chip_.active = false;
+            keyboard_edit_ = true;
+            select_desk_divider(hit.module.workspace_index);
+            if (actions_ != nullptr)
+                actions_->claim_desk_keyboard();
+            grab_desk_keyboard();
+            divider_armed_ = true;
+            divider_press_x_ = point.x();
+            divider_index_ = hit.module.workspace_index;
+            grab_bar_mouse();
             actions_->close_popup();
             return;
         }
@@ -415,20 +437,7 @@ void UpQuickBar::keyPressEvent(QKeyEvent *event)
 {
     if (event != nullptr && keyboard_edit_) {
         if (event->key() == Qt::Key_Escape) {
-            draft_.clear();
-            selected_station_ = 0;
-            selected_index_ = 0;
-            keyboard_edit_ = false;
-            divider_drag_ = false;
-            chip_.suppress_show = false;
-            clear_chip_gesture();
-            release_bar_mouse();
-            release_desk_keyboard();
-            if (actions_ != nullptr) {
-                actions_->end_desk_edit();
-                actions_->close_popup();
-            }
-            update();
+            leave_desk_edit();
             return;
         }
         if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
@@ -443,21 +452,8 @@ void UpQuickBar::keyPressEvent(QKeyEvent *event)
             if (actions_ != nullptr && desk_name_index_ok(selected_index_))
                 actions_->rename_desk(selected_index_, text);
             apply_draft_label();
-            if (action.leave) {
-                draft_.clear();
-                selected_station_ = 0;
-                selected_index_ = 0;
-                keyboard_edit_ = false;
-                divider_drag_ = false;
-                chip_.suppress_show = false;
-                clear_chip_gesture();
-                release_bar_mouse();
-                release_desk_keyboard();
-                if (actions_ != nullptr) {
-                    actions_->end_desk_edit();
-                    actions_->close_popup();
-                }
-            }
+            if (action.leave)
+                leave_desk_edit();
             update();
             return;
         }
@@ -474,20 +470,37 @@ void UpQuickBar::keyPressEvent(QKeyEvent *event)
                 actions_->rename_desk(selected_index_, text);
             apply_draft_label();
             if (action.advance) {
-                const int next = next_desk_workspace(row_.left, selected_index_);
-                if (desk_name_index_ok(next))
-                    select_desk_station(next);
+                DeskFocus current;
+                if (selected_divider_ >= 0) {
+                    current.kind = DeskFocusKind::Divider;
+                    current.index = selected_divider_;
+                } else if (desk_name_index_ok(selected_index_)) {
+                    current.kind = DeskFocusKind::Chip;
+                    current.index = selected_index_;
+                }
+                const DeskFocus next = next_desk_focus(row_.left, current);
+                if (next.kind == DeskFocusKind::Chip)
+                    select_desk_station(next.index);
+                else if (next.kind == DeskFocusKind::Divider)
+                    select_desk_divider(next.index);
             }
             update();
             return;
         }
+        if (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right) {
+            if (selected_divider_ >= 0)
+                nudge_desk_divider(event->key() == Qt::Key_Left ? -1 : 1);
+            return;
+        }
         if (event->key() == Qt::Key_Backspace) {
-            if (!draft_.empty())
+            if (selected_divider_ < 0 && !draft_.empty())
                 draft_.pop_back();
             apply_draft_label();
             update();
             return;
         }
+        if (selected_divider_ >= 0)
+            return;
         const QString text = event->text();
         if (text.size() == 1 && text.at(0).unicode() <= 127) {
             const auto c = static_cast<unsigned char>(text.at(0).unicode());
@@ -593,15 +606,39 @@ void UpQuickBar::apply_draft_label()
 
 void UpQuickBar::select_desk_station(int index)
 {
-    const int station = desk_shown_number(row_.desk_mode, row_.desk_base, index);
+    const int station = row_.desk_editing && !row_.desk_split.empty()
+        ? desk_group_number(row_.desk_mode, row_.desk_split, index)
+        : desk_shown_number(row_.desk_mode, row_.desk_base, index);
     DeskNameDraft draft;
     const std::string saved = desk_name_index_ok(index) ? row_.desk_names[index] : std::string();
     desk_name_select(&draft, station, saved);
     selected_station_ = draft.station;
     selected_index_ = selected_station_ == 0 ? 0 : index;
+    selected_divider_ = -1;
     draft_ = draft.text;
     apply_draft_label();
     update();
+}
+
+void UpQuickBar::select_desk_divider(int index)
+{
+    selected_station_ = 0;
+    selected_index_ = 0;
+    selected_divider_ = index;
+    draft_.clear();
+    update();
+}
+
+void UpQuickBar::nudge_desk_divider(int direction)
+{
+    const std::vector<int> counts = desk_split_from_row(row_.left);
+    const int left = desk_divider_nudge(counts, selected_divider_, direction);
+    if (left < 1 || selected_divider_ < 0
+        || selected_divider_ >= static_cast<int>(counts.size())
+        || left == counts[static_cast<std::size_t>(selected_divider_)])
+        return;
+    if (actions_ != nullptr)
+        actions_->preview_divider(selected_divider_, left, true);
 }
 
 bool UpQuickBar::grab_desk_keyboard()
@@ -657,6 +694,7 @@ void UpQuickBar::drop_desk_keyboard()
     draft_.clear();
     selected_station_ = 0;
     selected_index_ = 0;
+    selected_divider_ = -1;
     keyboard_edit_ = false;
     release_desk_keyboard();
     apply_draft_label();
@@ -679,6 +717,46 @@ void UpQuickBar::open_desk_edit()
     chip_.active = false;
     keyboard_edit_ = true;
     select_desk_station(chip_.index);
+    grab_desk_keyboard();
+    if (actions_ != nullptr)
+        actions_->begin_desk_edit();
+}
+
+void UpQuickBar::leave_desk_edit()
+{
+    draft_.clear();
+    selected_station_ = 0;
+    selected_index_ = 0;
+    selected_divider_ = -1;
+    keyboard_edit_ = false;
+    divider_armed_ = false;
+    divider_drag_ = false;
+    chip_.suppress_show = false;
+    clear_chip_gesture();
+    release_bar_mouse();
+    release_desk_keyboard();
+    if (actions_ != nullptr) {
+        actions_->end_desk_edit();
+        actions_->close_popup();
+    }
+    update();
+}
+
+void UpQuickBar::toggle_desk_edit(int index)
+{
+    if (keyboard_edit_ || row_.desk_editing) {
+        leave_desk_edit();
+        return;
+    }
+    if (gesture_timer_ != nullptr)
+        gesture_timer_->stop();
+    timer_holds_ = false;
+    chip_.show_pending = false;
+    chip_.suppress_show = true;
+    chip_.active = false;
+    keyboard_edit_ = true;
+    if (desk_name_index_ok(index))
+        select_desk_station(index);
     grab_desk_keyboard();
     if (actions_ != nullptr)
         actions_->begin_desk_edit();
@@ -863,6 +941,11 @@ void UpQuickBar::mouseMoveEvent(QMouseEvent *event)
     if (event == nullptr)
         return;
     const QPoint point = event->position().toPoint();
+    if (divider_armed_ && !divider_drag_) {
+        const int dx = point.x() - divider_press_x_;
+        if (dx <= -3 || dx >= 3)
+            begin_divider_drag(divider_index_);
+    }
     if (divider_drag_) {
         update_divider_drag(point, false);
         apply_desk_pointer(point);
@@ -882,6 +965,13 @@ void UpQuickBar::mouseReleaseEvent(QMouseEvent *event)
     const QPoint point = event->position().toPoint();
     if (divider_drag_) {
         update_divider_drag(point, true);
+        divider_armed_ = false;
+        release_bar_mouse();
+        apply_desk_pointer(point);
+        return;
+    }
+    if (divider_armed_) {
+        divider_armed_ = false;
         release_bar_mouse();
         apply_desk_pointer(point);
         return;

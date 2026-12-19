@@ -151,6 +151,9 @@ void DockController::poll_signals()
     std::string page;
     if (upquick_take_runtime("menu", &page))
         open_page(trimmed_line(page));
+    std::string desk_edit;
+    if (upquick_take_runtime("desk-edit", &desk_edit) && bar_ != nullptr)
+        bar_->toggle_desk_edit(desk_showing_index(pin_, i3_snapshot_.workspaces));
     std::string body;
     if (!upquick_take_runtime("pick", &body))
         return;

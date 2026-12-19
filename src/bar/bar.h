@@ -30,6 +30,8 @@ public:
     void release_desk_keyboard();
     void drop_desk_keyboard();
     void retry_desk_keyboard();
+    // Super+E. Enter edit on this bar, or leave if edit mode is already on.
+    void toggle_desk_edit(int index);
     void set_popup_module(const std::string &id);
     std::vector<ModuleSpan> module_rects() const;
 
@@ -51,7 +53,10 @@ private:
     void handle_workspace_press(const ModuleView &module, const QRect &rect);
     void begin_chip_press(const ModuleView &module, const QRect &rect);
     void open_desk_edit();
+    void leave_desk_edit();
     void select_desk_station(int index);
+    void select_desk_divider(int index);
+    void nudge_desk_divider(int direction);
     void apply_draft_label();
     void arm_gesture_timer(int ms, bool hold);
     void on_gesture_timer();
@@ -109,7 +114,10 @@ private:
     bool grab_failed_logged_ = false;
     int selected_station_ = 0;
     int selected_index_ = 0;
+    int selected_divider_ = -1;
     std::string draft_;
+    bool divider_armed_ = false;
+    int divider_press_x_ = 0;
     bool divider_drag_ = false;
     int divider_index_ = 0;
     int divider_left_ = 0;

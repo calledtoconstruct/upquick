@@ -47,6 +47,8 @@ struct BarRow {
     std::string desk_mode;
     // First i3 number on this bar. Separate labels are index - base + 1.
     int desk_base = 0;
+    // One count per output. Separate edit uses this to renumber each group from 1.
+    std::vector<int> desk_split;
     // i3 workspace numbers. A name stays on that number in both modes.
     std::string desk_names[100];
 };
@@ -145,6 +147,10 @@ inline int desk_shown_number(const std::string &mode, int base, int index)
     return ((index - 1) % 10) + 1;
 }
 
+// Single prints the i3 number. Separate prints the chip's place in its group.
+// A missing split, or an index outside the split, returns 0.
+int desk_group_number(const std::string &mode, const std::vector<int> &split, int index);
+
 // One space on each side. Two spaces ran the chips over the status icons.
 inline int desk_chip_width(int text_width, int space_width)
 {
@@ -167,6 +173,24 @@ bool gesture_enters_edit(int presses, int elapsed_ms, bool moved, bool same_chip
 
 // The next workspace chip after selected_index, wrapping. Dividers are not chips. 0 when there is none.
 int next_desk_workspace(const std::vector<ModuleView> &modules, int selected_index);
+
+enum class DeskFocusKind { None, Chip, Divider };
+
+// The chip or divider that currently has the keyboard in edit mode.
+struct DeskFocus {
+    DeskFocusKind kind = DeskFocusKind::None;
+    int index = 0;
+};
+
+// The next chip or divider after current, wrapping. A missing selection starts at the first stop.
+DeskFocus next_desk_focus(const std::vector<ModuleView> &modules, DeskFocus current);
+
+// Group sizes from the painted Single edit row. Each divider ends a group.
+std::vector<int> desk_split_from_row(const std::vector<ModuleView> &modules);
+
+// Left is -1 and Right is 1. Returns the new size of the group on the left of that divider.
+// A group stays at least 1. A missing divider returns 0.
+int desk_divider_nudge(const std::vector<int> &counts, int divider_index, int direction);
 
 enum class WorkspacePress { Show, Edit, Naming };
 
@@ -302,6 +326,8 @@ std::string desk_mode_from_screens(const std::string &screens);
 // An empty pin takes the menu and pick files. A pin on the focused output takes them.
 // When that output is empty, only the bar holding the unsuffixed lock takes them.
 bool bar_takes_session_signal(const std::string &pin, const std::string &focused_output, bool holds_primary);
+// The workspace this screen is showing. Focused wins, otherwise the visible one. 0 when none.
+int desk_showing_index(const std::string &pin, const std::vector<I3Workspace> &workspaces);
 BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plugin_order = {});
 ClickResult module_click(const std::string &id);
 PressResult module_press(const std::string &id, bool slot_loaded = false);
