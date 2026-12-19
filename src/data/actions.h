@@ -86,6 +86,8 @@ public:
     void reap();
     // Waits up to one second for spawned children. A leftover child is killed.
     void wait_children();
+    // Waits up to `milliseconds` for spawned children. A leftover child is killed.
+    void wait_children(int milliseconds);
 
 private:
     std::vector<std::string> argv_for(const std::string &id, const std::string &home) const;

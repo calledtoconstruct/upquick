@@ -34,3 +34,8 @@ private:
 std::string upquick_runtime_path(const char *suffix);
 bool upquick_write_runtime(const char *suffix, const std::string &body);
 bool upquick_take_runtime(const char *suffix, std::string *body);
+// True when that runtime file exists. Does not unlink it.
+bool upquick_runtime_present(const char *suffix);
+// Reads that runtime file and leaves it in place.
+bool upquick_peek_runtime(const char *suffix, std::string *body);
+void upquick_clear_runtime(const char *suffix);

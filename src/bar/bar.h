@@ -19,12 +19,16 @@ class QTimer;
 class UpQuickBar : public QWidget {
 public:
     explicit UpQuickBar();
+    ~UpQuickBar() override;
 
     bool place_on(int output_x, int output_y, int output_width);
     void unmap_dock();
     bool is_mapped() const;
     void set_actions(BarActions *actions);
     void set_row(const BarRow &row);
+    // 160×36 card centered on this output, with the pin name in the center.
+    void set_name_card(bool show, const std::string &name, int output_x, int output_y, int output_width,
+                       int output_height);
     // True only when this process holds the X keyboard grab.
     bool grab_desk_keyboard();
     void release_desk_keyboard();
@@ -122,4 +126,10 @@ private:
     int divider_index_ = 0;
     int divider_left_ = 0;
     std::vector<QRect> divider_chips_;
+    QWidget *name_card_ = nullptr;
+    std::string name_card_text_;
+    int name_card_x_ = 0;
+    int name_card_y_ = 0;
+    int name_card_w_ = 0;
+    int name_card_h_ = 0;
 };

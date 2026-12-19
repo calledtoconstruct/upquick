@@ -86,6 +86,9 @@ private:
     void sample_bluetooth();
     void sample_disk();
     void poll_inputs();
+    void sync_name_card();
+    void claim_displays_sheet();
+    void release_displays_sheet();
     void sync_desk_keyboard();
     void try_i3();
     void note_i3();
@@ -189,6 +192,7 @@ private:
     std::uint64_t epoch_ = 1;
     bool deliver_queued_ = false;
     std::string open_slot_;
+    bool displays_sheet_owned_ = false;
     std::vector<std::unique_ptr<JsRealm>> realms_;
     QObject *posts_ = nullptr;
     CardPointerFilter *pointer_ = nullptr;

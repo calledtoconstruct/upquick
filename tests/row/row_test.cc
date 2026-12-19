@@ -1008,6 +1008,27 @@ void check_screen_workspaces()
     expect_int(single_edp.base, 13, "the next screen starts after that count", __LINE__);
     expect_int(single_edp.count, 8, "the next screen owns the rest", __LINE__);
 
+    const std::string off_screens =
+        "{\"outputs\":["
+        "{\"name\":\"eDP-1\",\"primary\":true,\"enabled\":false},"
+        "{\"name\":\"HDMI-1\",\"primary\":false,\"enabled\":true}"
+        "],\"mode\":\"separate\",\"split\":[10]}";
+    const DeskPlace on_screen = desk_place_for_screen(off_screens, "HDMI-1");
+    expect_int(on_screen.base, 1, "one on screen starts at 1 when the primary is off", __LINE__);
+    expect_int(on_screen.count, 10, "one on screen plus one listed off screen yields pool 10", __LINE__);
+
+    const std::string mirror_screens =
+        "{\"outputs\":["
+        "{\"name\":\"Virtual-1\",\"primary\":true,\"enabled\":true,\"width\":1280,\"height\":800,\"x\":0,\"y\":0},"
+        "{\"name\":\"Virtual-2\",\"primary\":false,\"enabled\":true,\"width\":1280,\"height\":800,\"x\":0,\"y\":0},"
+        "{\"name\":\"Virtual-3\",\"primary\":false,\"enabled\":true,\"width\":1280,\"height\":800,\"x\":0,\"y\":0}"
+        "],\"mode\":\"separate\",\"split\":[7,4,9]}";
+    const DeskPlace mirror_primary = desk_place_for_screen(mirror_screens, "Virtual-1");
+    expect_int(mirror_primary.base, 1, "a mirrored primary still starts at 1", __LINE__);
+    expect_int(mirror_primary.count, 10, "mirrored screens share one pool of 10", __LINE__);
+    const DeskPlace mirror_clone = desk_place_for_screen(mirror_screens, "Virtual-2");
+    expect_int(mirror_clone.base, 0, "a mirrored clone does not own a second workspace group", __LINE__);
+
     expect_str(mix_hex("#cdd6f4", "#1e1e2e", 55), "#6d7187", "empty text is slightly dimmed", __LINE__);
     expect_str(mix_hex("#89b4fa", "#1e1e2e", 30), "#6987bd", "an empty highlight is a quieter accent",
                __LINE__);
@@ -1501,6 +1522,19 @@ void check_desk_divider_focus()
     expect_int(desk_divider_nudge({7, 5, 8}, 3, -1), 0, "a missing divider does not move", __LINE__);
 }
 
+void check_displays_name_card()
+{
+    expect(displays_name_card(true, true), "an open sheet names a screen that is on", __LINE__);
+    expect(!displays_name_card(true, false), "an open sheet leaves a screen that is off unnamed", __LINE__);
+    expect(!displays_name_card(false, true), "a closed sheet shows no name card", __LINE__);
+    expect(displays_sheet_open("pid=4242\n", true), "a live owner keeps the Displays sheet open", __LINE__);
+    expect(!displays_sheet_open("pid=4242\n", false),
+           "a dead owner closes the Displays sheet even if the flag remains", __LINE__);
+    expect(!displays_sheet_open("1\n", true), "a leftover flag with no owner pid does not keep the sheet open",
+           __LINE__);
+    expect(!displays_sheet_open("", true), "a missing flag keeps the Displays sheet closed", __LINE__);
+}
+
 } // namespace
 
 int main()
@@ -1526,6 +1560,7 @@ int main()
     check_next_desk_chip();
     check_desk_divider_focus();
     check_absent_hardware();
+    check_displays_name_card();
     if (g_failures != 0) {
         std::fprintf(stderr, "upquick: row_test %d failed\n", g_failures);
         return 1;

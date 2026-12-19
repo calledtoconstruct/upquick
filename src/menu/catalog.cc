@@ -541,8 +541,12 @@ std::vector<ScreenOutput> parse_screens(const std::string &xrandr)
                 continue;
             output.primary = row.find(" connected primary") != std::string::npos;
             const auto mode_at = row.find_first_of("0123456789", connected);
-            if (mode_at == std::string::npos)
+            if (mode_at == std::string::npos) {
+                output.enabled = false;
+                outputs.push_back(std::move(output));
+                current = static_cast<int>(outputs.size()) - 1;
                 continue;
+            }
             int width = 0;
             int height = 0;
             int x = 0;
@@ -551,8 +555,13 @@ std::vector<ScreenOutput> parse_screens(const std::string &xrandr)
             char mark_plus_a = 0;
             const int matched = std::sscanf(row.c_str() + mode_at, "%dx%d%c%d%c%d", &width, &height, &mark_x, &x,
                                              &mark_plus_a, &y);
-            if (matched != 6 || mark_x != '+' || mark_plus_a != '+' || width <= 0 || height <= 0)
+            if (matched != 6 || (mark_x != '+' && mark_x != '-') || (mark_plus_a != '+' && mark_plus_a != '-')
+                || width <= 0 || height <= 0)
                 continue;
+            if (mark_x == '-')
+                x = -x;
+            if (mark_plus_a == '-')
+                y = -y;
             output.width = width;
             output.height = height;
             output.x = x;
@@ -735,6 +744,8 @@ std::string screens_json(const std::vector<ScreenOutput> &outputs)
         writer.string(output.name);
         writer.key("primary");
         writer.boolean(output.primary);
+        writer.key("enabled");
+        writer.boolean(output.enabled);
         writer.key("mode");
         writer.string(output.mode);
         writer.key("width");

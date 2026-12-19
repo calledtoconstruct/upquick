@@ -209,3 +209,47 @@ bool upquick_take_runtime(const char *suffix, std::string *body)
         *body = std::move(text);
     return true;
 }
+
+bool upquick_runtime_present(const char *suffix)
+{
+    const std::string path = upquick_runtime_path(suffix);
+    return access(path.c_str(), F_OK) == 0;
+}
+
+bool upquick_peek_runtime(const char *suffix, std::string *body)
+{
+    if (body != nullptr)
+        body->clear();
+    const std::string path = upquick_runtime_path(suffix);
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0)
+        return false;
+    std::string text;
+    char buf[4096];
+    for (;;) {
+        const ssize_t n = read(fd, buf, sizeof buf);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            close(fd);
+            return false;
+        }
+        if (n == 0)
+            break;
+        text.append(buf, static_cast<std::size_t>(n));
+        if (text.size() > 65536) {
+            text.resize(65536);
+            break;
+        }
+    }
+    close(fd);
+    if (body != nullptr)
+        *body = std::move(text);
+    return true;
+}
+
+void upquick_clear_runtime(const char *suffix)
+{
+    const std::string path = upquick_runtime_path(suffix);
+    unlink(path.c_str());
+}

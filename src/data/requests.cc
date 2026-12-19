@@ -601,6 +601,12 @@ bool plan_count_ok(const std::string &value)
     return value == "10" || (value.size() == 1 && value[0] >= '1' && value[0] <= '9');
 }
 
+bool place_side_ok(const std::string &side)
+{
+    return side == "left" || side == "right" || side == "above" || side == "below" || side == "nw" || side == "n"
+        || side == "ne" || side == "w" || side == "c" || side == "e" || side == "sw" || side == "s" || side == "se";
+}
+
 bool commit_plan_ok(const std::string &plan)
 {
     std::size_t index = 0;
@@ -637,7 +643,11 @@ bool commit_plan_ok(const std::string &plan)
                 return false;
             if (!screen_name_ok(name))
                 return false;
-            if (side != "left" && side != "right" && side != "above" && side != "below")
+            if (!place_side_ok(side))
+                return false;
+        } else if (word == "disable" || word == "enable") {
+            std::string name;
+            if (!take_plan_word(plan, index, name) || !screen_name_ok(name))
                 return false;
         } else
             return false;
@@ -862,6 +872,11 @@ std::vector<std::string> desk_output_names(const std::string &screens)
         }
         if (!screen_name_ok(name))
             continue;
+        bool enabled = true;
+        if (const JsonValue *field = item.find("enabled"))
+            enabled = field->as_bool(true);
+        if (!enabled)
+            continue;
         bool is_primary = false;
         if (const JsonValue *field = item.find("primary"))
             is_primary = field->as_bool(false);
@@ -871,7 +886,47 @@ std::vector<std::string> desk_output_names(const std::string &screens)
             rest.push_back(std::move(name));
     }
     primary.insert(primary.end(), rest.begin(), rest.end());
-    return primary;
+    // A mirrored clone shares the kept screen's rectangle and is not a second desk.
+    std::vector<std::string> kept;
+    std::vector<std::string> rects;
+    for (const std::string &name : primary) {
+        std::string rect;
+        for (const JsonValue &item : list->array) {
+            if (item.type != JsonValue::Type::Object)
+                continue;
+            const JsonValue *field = item.find("name");
+            if (field == nullptr || field->type != JsonValue::Type::String || field->text != name)
+                continue;
+            const JsonValue *width = item.find("width");
+            const JsonValue *height = item.find("height");
+            const JsonValue *x = item.find("x");
+            const JsonValue *y = item.find("y");
+            if (width == nullptr || height == nullptr || x == nullptr || y == nullptr)
+                break;
+            if (width->type != JsonValue::Type::Number || height->type != JsonValue::Type::Number
+                || x->type != JsonValue::Type::Number || y->type != JsonValue::Type::Number)
+                break;
+            if (width->as_int(0) <= 0 || height->as_int(0) <= 0)
+                break;
+            rect = std::to_string(x->as_int(0)) + "," + std::to_string(y->as_int(0)) + ","
+                + std::to_string(width->as_int(0)) + "," + std::to_string(height->as_int(0));
+            break;
+        }
+        if (!rect.empty()) {
+            bool seen = false;
+            for (const std::string &prior : rects) {
+                if (prior == rect) {
+                    seen = true;
+                    break;
+                }
+            }
+            if (seen)
+                continue;
+            rects.push_back(rect);
+        }
+        kept.push_back(name);
+    }
+    return kept;
 }
 
 // A saved line is used only when it has one count per output, each at least 1, summing to the pool.
@@ -1011,20 +1066,155 @@ bool desk_editing_on(const std::string &folder)
     return read_file(folder + "/desk-editing", 64).find('1') != std::string::npos;
 }
 
+bool desk_cell_ok(const std::string &cell)
+{
+    return cell == "nw" || cell == "n" || cell == "ne" || cell == "w" || cell == "c" || cell == "e"
+        || cell == "sw" || cell == "s" || cell == "se";
+}
+
+std::vector<std::pair<std::string, std::string>> saved_desk_cells(const std::string &folder)
+{
+    std::vector<std::pair<std::string, std::string>> cells;
+    if (folder.empty())
+        return cells;
+    const std::string text = read_file(folder + "/desk-cells", 8192);
+    std::string line;
+    for (std::size_t i = 0; i <= text.size(); ++i) {
+        if (i != text.size() && text[i] != '\n') {
+            if (text[i] != '\r')
+                line.push_back(text[i]);
+            continue;
+        }
+        const std::string row = trim_copy(line);
+        line.clear();
+        const std::size_t first = row.find(' ');
+        if (first == std::string::npos || first == 0)
+            continue;
+        const std::size_t second = row.find(' ', first + 1);
+        if (second == std::string::npos || second == first + 1)
+            continue;
+        const std::string name = row.substr(0, first);
+        const std::string cell = row.substr(first + 1, second - first - 1);
+        const std::string state = row.substr(second + 1);
+        if (!screen_name_ok(name) || !desk_cell_ok(cell) || (state != "on" && state != "off"))
+            continue;
+        cells.emplace_back(name, cell);
+    }
+    return cells;
+}
+
+std::string cell_for_output(const std::vector<std::pair<std::string, std::string>> &cells, const std::string &name)
+{
+    for (const auto &entry : cells) {
+        if (entry.first == name)
+            return entry.second;
+    }
+    return {};
+}
+
+void write_json_value(JsonWriter &writer, const JsonValue &value)
+{
+    switch (value.type) {
+    case JsonValue::Type::Null:
+        writer.null();
+        break;
+    case JsonValue::Type::Bool:
+        writer.boolean(value.boolean);
+        break;
+    case JsonValue::Type::Number:
+        writer.integer(static_cast<long long>(value.number));
+        break;
+    case JsonValue::Type::String:
+        writer.string(value.text);
+        break;
+    case JsonValue::Type::Array:
+        writer.begin_array();
+        for (const JsonValue &item : value.array)
+            write_json_value(writer, item);
+        writer.end_array();
+        break;
+    case JsonValue::Type::Object:
+        writer.begin_object();
+        for (const auto &entry : value.object) {
+            writer.key(entry.first);
+            write_json_value(writer, entry.second);
+        }
+        writer.end_object();
+        break;
+    }
+}
+
+std::string screens_with_cells(const std::string &screens, const std::string &folder)
+{
+    const std::vector<std::pair<std::string, std::string>> cells = saved_desk_cells(folder);
+    if (cells.empty())
+        return screens;
+    JsonValue root;
+    if (!json_parse(screens, &root) || root.type != JsonValue::Type::Object)
+        return screens;
+    const JsonValue *list = root.find("outputs");
+    if (list == nullptr || list->type != JsonValue::Type::Array)
+        return screens;
+    JsonWriter writer;
+    writer.begin_object();
+    for (const auto &entry : root.object) {
+        writer.key(entry.first);
+        if (entry.first != "outputs" || entry.second.type != JsonValue::Type::Array) {
+            write_json_value(writer, entry.second);
+            continue;
+        }
+        writer.begin_array();
+        for (const JsonValue &item : entry.second.array) {
+            if (item.type != JsonValue::Type::Object) {
+                write_json_value(writer, item);
+                continue;
+            }
+            std::string name;
+            if (const JsonValue *field = item.find("name")) {
+                if (field->type == JsonValue::Type::String)
+                    name = field->text;
+            }
+            const std::string cell = cell_for_output(cells, name);
+            writer.begin_object();
+            bool wrote_cell = false;
+            for (const auto &field : item.object) {
+                writer.key(field.first);
+                write_json_value(writer, field.second);
+                if (field.first == "name" && !cell.empty()) {
+                    writer.key("cell");
+                    writer.string(cell);
+                    wrote_cell = true;
+                }
+            }
+            if (!cell.empty() && !wrote_cell) {
+                writer.key("cell");
+                writer.string(cell);
+            }
+            writer.end_object();
+        }
+        writer.end_array();
+    }
+    writer.end_object();
+    return writer.str();
+}
+
 std::string attach_desk(const std::string &screens, const std::string &home)
 {
     if (screens.empty() || screens.back() != '}')
         return screens;
     const std::string folder = config_up(home);
+    const std::string with_cells = screens_with_cells(screens, folder);
     std::string saved;
     if (!folder.empty())
         saved = trim_copy(read_file(folder + "/desk-mode", 32));
     const std::string mode = canonical_desk_mode(saved);
-    const std::vector<std::string> outputs = desk_output_names(screens);
+    const std::vector<std::string> outputs = desk_output_names(with_cells);
     std::vector<int> split = saved_desk_split(folder, static_cast<int>(outputs.size()));
     if (split.empty())
         split = even_desk_split(static_cast<int>(outputs.size()));
-    std::string out = screens;
+    if (with_cells.empty() || with_cells.back() != '}')
+        return screens;
+    std::string out = with_cells;
     out.pop_back();
     out += ",\"mode\":\"";
     out += mode;
@@ -1038,6 +1228,14 @@ std::string attach_desk(const std::string &screens, const std::string &home)
     out += desk_names_json(folder);
     if (desk_editing_on(folder))
         out += ",\"editing\":true";
+    if (!folder.empty()) {
+        const std::string place_error = trim_copy(read_file(folder + "/desk-place-error", 256));
+        if (!place_error.empty()) {
+            out += ",\"placeError\":\"";
+            out += json_escape(place_error);
+            out += '"';
+        }
+    }
     out += '}';
     return out;
 }
@@ -1143,9 +1341,19 @@ ShellRequest shell_request(const std::string &action, const std::string &detail,
         const std::string side = detail.substr(split + 1);
         if (!screen_name_ok(output))
             return unbound_request();
-        if (side != "left" && side != "right" && side != "above" && side != "below")
+        if (!place_side_ok(side))
             return unbound_request();
         return spawn_request({"/usr/local/bin/up-desk", "place", output, side});
+    }
+    if (action == "monitor-enable") {
+        const auto split = detail.find(' ');
+        if (split == std::string::npos || split == 0 || split + 1 >= detail.size())
+            return unbound_request();
+        const std::string output = detail.substr(0, split);
+        const std::string state = detail.substr(split + 1);
+        if (!screen_name_ok(output) || (state != "on" && state != "off"))
+            return unbound_request();
+        return spawn_request({"/usr/local/bin/up-desk", state == "on" ? "enable" : "disable", output});
     }
     if (action == "monitor-role") {
         if (detail == "extend")

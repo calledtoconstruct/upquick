@@ -34,6 +34,107 @@ bool desk_name_char(unsigned char c)
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || c == '-';
 }
 
+constexpr int kNameCardWidth = 160;
+constexpr int kNameCardHeight = 36;
+
+class NameCard : public QWidget {
+public:
+    NameCard()
+    {
+        setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus
+                       | Qt::WindowTransparentForInput);
+        setAttribute(Qt::WA_ShowWithoutActivating, true);
+        setAttribute(Qt::WA_QuitOnClose, false);
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        setFocusPolicy(Qt::NoFocus);
+        setFixedSize(kNameCardWidth, kNameCardHeight);
+        hide();
+    }
+
+    void set_look(const std::string &name, const std::string &background, const std::string &foreground,
+                  const std::string &font_family, int font_px)
+    {
+        name_ = name;
+        background_ = background;
+        foreground_ = foreground;
+        font_family_ = font_family;
+        font_px_ = font_px;
+        update();
+    }
+
+    void show_at(int x, int y)
+    {
+        move(x, y);
+        winId();
+        apply_x11();
+        show();
+        raise();
+    }
+
+protected:
+    void showEvent(QShowEvent *event) override
+    {
+        QWidget::showEvent(event);
+        apply_x11();
+    }
+
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.fillRect(rect(), color_from(background_, QColor(0x1e, 0x1e, 0x2e)));
+        QFont font(QString::fromStdString(font_family_.empty() ? kThemeFont : font_family_));
+        font.setPixelSize(font_px_ > 0 ? font_px_ : kThemeFontPx);
+        font.setStyleHint(QFont::Monospace);
+        painter.setFont(font);
+        painter.setPen(color_from(foreground_, QColor(0xcd, 0xd6, 0xf4)));
+        painter.drawText(rect(), Qt::AlignCenter, QString::fromUtf8(name_.c_str()));
+    }
+
+private:
+    static QColor color_from(const std::string &hex, const QColor &fallback)
+    {
+        if (hex.size() != 7 || hex[0] != '#')
+            return fallback;
+        auto nibble = [](char c) -> int {
+            if (c >= '0' && c <= '9')
+                return c - '0';
+            if (c >= 'a' && c <= 'f')
+                return c - 'a' + 10;
+            if (c >= 'A' && c <= 'F')
+                return c - 'A' + 10;
+            return -1;
+        };
+        int channels[3];
+        for (int i = 0; i < 3; ++i) {
+            const int hi = nibble(hex[static_cast<std::size_t>(1 + i * 2)]);
+            const int lo = nibble(hex[static_cast<std::size_t>(2 + i * 2)]);
+            if (hi < 0 || lo < 0)
+                return fallback;
+            channels[i] = hi * 16 + lo;
+        }
+        return QColor(channels[0], channels[1], channels[2]);
+    }
+
+    void apply_x11()
+    {
+        auto *x11 = qApp == nullptr ? nullptr : qApp->nativeInterface<QNativeInterface::QX11Application>();
+        xcb_connection_t *xcb = x11 == nullptr ? nullptr : x11->connection();
+        if (xcb == nullptr)
+            return;
+        const xcb_window_t window = static_cast<xcb_window_t>(winId());
+        if (window == XCB_NONE)
+            return;
+        set_override_redirect(xcb, window);
+        xcb_flush(xcb);
+    }
+
+    std::string name_;
+    std::string background_;
+    std::string foreground_;
+    std::string font_family_;
+    int font_px_ = kThemeFontPx;
+};
+
 int module_pixel_width(const QFontMetrics &text_fm, const QFontMetrics &icon_fm, const ModuleView &module)
 {
     if (!module.background.empty()) {
@@ -71,6 +172,12 @@ UpQuickBar::UpQuickBar()
     caret_timer_ = new QTimer(this);
     caret_timer_->setTimerType(Qt::PreciseTimer);
     QObject::connect(caret_timer_, &QTimer::timeout, this, [this]() { update(); });
+}
+
+UpQuickBar::~UpQuickBar()
+{
+    delete name_card_;
+    name_card_ = nullptr;
 }
 
 bool UpQuickBar::is_mapped() const
@@ -118,7 +225,37 @@ void UpQuickBar::set_row(const BarRow &row)
     QPalette palette = this->palette();
     palette.setColor(QPalette::Window, color_from(row_.background, QColor(0x1e, 0x1e, 0x2e)));
     setPalette(palette);
+    if (name_card_ != nullptr && name_card_->isVisible()) {
+        static_cast<NameCard *>(name_card_)
+            ->set_look(name_card_text_, row_.background, row_.foreground, row_.font_family, row_.font_px);
+    }
     update();
+}
+
+void UpQuickBar::set_name_card(bool show, const std::string &name, int output_x, int output_y, int output_width,
+                               int output_height)
+{
+    if (!show || name.empty() || output_width <= 0 || output_height <= 0) {
+        if (name_card_ != nullptr)
+            name_card_->hide();
+        name_card_text_.clear();
+        return;
+    }
+    if (name_card_ == nullptr)
+        name_card_ = new NameCard;
+    const int x = output_x + (output_width - kNameCardWidth) / 2;
+    const int y = output_y + (output_height - kNameCardHeight) / 2;
+    auto *card = static_cast<NameCard *>(name_card_);
+    card->set_look(name, row_.background, row_.foreground, row_.font_family, row_.font_px);
+    if (name_card_->isVisible() && name_card_text_ == name && name_card_x_ == x && name_card_y_ == y
+        && name_card_w_ == output_width && name_card_h_ == output_height)
+        return;
+    name_card_text_ = name;
+    name_card_x_ = x;
+    name_card_y_ = y;
+    name_card_w_ = output_width;
+    name_card_h_ = output_height;
+    card->show_at(x, y);
 }
 
 QColor UpQuickBar::color_from(const std::string &hex, const QColor &fallback) const
@@ -216,6 +353,7 @@ void UpQuickBar::unmap_dock()
     }
     hide();
     mapped_ = false;
+    set_name_card(false, {}, 0, 0, 0, 0);
 }
 
 void UpQuickBar::showEvent(QShowEvent *event)

@@ -408,7 +408,14 @@ void ActionRunner::reap()
 
 void ActionRunner::wait_children()
 {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    wait_children(1000);
+}
+
+void ActionRunner::wait_children(int milliseconds)
+{
+    if (milliseconds < 0)
+        milliseconds = 0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
     while (!child_pids_.empty() && std::chrono::steady_clock::now() < deadline) {
         reap();
         if (child_pids_.empty())

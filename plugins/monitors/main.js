@@ -2,35 +2,45 @@
 
 var WIDTH = 480;
 var HEIGHT = 320;
+var ROW_H = 22;
+var PAD = 16;
+var CELL_W = 144;
+var GAP = 8;
 var mode = "separate";
 var selected = "";
 var scales = {};
 var places = {};
+var enableds = {};
 var arrangement = "";
 var shown = "";
 var pending = false;
-var stagedMode = false;
 var stagedRole = "";
 var stagedPlace = false;
+var stagedEnabled = false;
 var notice = "";
+var placeError = "";
+var shift = "";
 var cursor = 0;
 var targets = [];
 var shellApi = null;
 
 var SCALES = ["1", "1.25", "1.6", "2", "3", "4"];
-var PLACES = ["left", "right", "above", "below"];
-var PLACE_LABELS = ["Left", "Right", "Above", "Below"];
+var CELLS = ["nw", "n", "ne", "w", "c", "e", "sw", "s", "se"];
 
 function outputsOf(screens) {
   return screens && screens.outputs ? screens.outputs : [];
 }
 
-function outputList() {
+function screensSnap() {
   try {
-    return outputsOf(shellApi.data.get("screens"));
+    return shellApi.data.get("screens");
   } catch (error) {
-    return [];
+    return null;
   }
+}
+
+function outputList() {
+  return outputsOf(screensSnap());
 }
 
 function chosen(outputs) {
@@ -77,6 +87,24 @@ function knownScale(value) {
   return "";
 }
 
+function knownCell(value) {
+  var index = 0;
+  while (index < CELLS.length) {
+    if (CELLS[index] === value)
+      return value;
+    index += 1;
+  }
+  if (value === "left")
+    return "w";
+  if (value === "right")
+    return "e";
+  if (value === "above")
+    return "n";
+  if (value === "below")
+    return "s";
+  return "";
+}
+
 function scaleOf(outputs, name) {
   if (typeof scales[name] === "string") {
     var saved = knownScale(scales[name]);
@@ -87,6 +115,29 @@ function scaleOf(outputs, name) {
   if (!output)
     return "";
   return knownScale(typeof output.scale === "string" ? output.scale : "");
+}
+
+function snapshotEnabled(output) {
+  return !(output && output.enabled === false);
+}
+
+function enabledOf(outputs, name) {
+  if (typeof enableds[name] === "boolean")
+    return enableds[name];
+  return snapshotEnabled(outputNamed(outputs, name));
+}
+
+function enabledCount(outputs) {
+  var count = 0;
+  var index = 0;
+  while (index < outputs.length) {
+    var output = outputs[index];
+    var name = output && typeof output.name === "string" ? output.name : "";
+    if (name && enabledOf(outputs, name))
+      count += 1;
+    index += 1;
+  }
+  return count;
 }
 
 function metrics(output) {
@@ -107,15 +158,17 @@ function roleOf(outputs) {
   var boxes = [];
   var index = 0;
   while (index < outputs.length) {
-    var box = metrics(outputs[index]);
-    if (box)
-      boxes.push(box);
+    if (snapshotEnabled(outputs[index])) {
+      var box = metrics(outputs[index]);
+      if (box)
+        boxes.push(box);
+    }
     index += 1;
   }
   if (boxes.length === 0)
     return "";
   if (boxes.length === 1)
-    return "single";
+    return "extend";
   var same = true;
   index = 1;
   while (index < boxes.length) {
@@ -127,66 +180,138 @@ function roleOf(outputs) {
 }
 
 function roleNow(outputs) {
-  if (arrangement === "extend" || arrangement === "mirror" || arrangement === "single")
+  if (arrangement === "extend" || arrangement === "mirror")
     return arrangement;
   return roleOf(outputs);
 }
 
-function placeOf(name, outputs) {
-  if (typeof places[name] === "string" && places[name])
-    return places[name];
-  if (roleOf(outputs) !== "extend")
-    return "";
+function clusterIndex(values, value) {
+  var uniq = [];
+  var i = 0;
+  while (i < values.length) {
+    var found = false;
+    var j = 0;
+    while (j < uniq.length) {
+      if (Math.abs(uniq[j] - values[i]) <= 2)
+        found = true;
+      j += 1;
+    }
+    if (!found)
+      uniq.push(values[i]);
+    i += 1;
+  }
+  uniq.sort(function (a, b) { return a - b; });
+  var slot = 0;
+  i = 0;
+  while (i < uniq.length) {
+    if (Math.abs(uniq[i] - value) <= 2)
+      slot = i;
+    i += 1;
+  }
+  if (uniq.length <= 1)
+    return 1;
+  if (uniq.length === 2)
+    return slot === 0 ? 0 : 2;
+  if (slot > 2)
+    return 2;
+  return slot;
+}
+
+function cellFromGeometry(name, outputs) {
   var mine = null;
-  var minx = 0;
-  var miny = 0;
-  var maxr = 0;
-  var maxb = 0;
-  var others = 0;
+  var xs = [];
+  var ys = [];
   var index = 0;
   while (index < outputs.length) {
     var output = outputs[index];
-    var box = metrics(output);
     var outputName = output && typeof output.name === "string" ? output.name : "";
-    if (box && outputName === name)
-      mine = box;
-    else if (box) {
-      if (others === 0) {
-        minx = box.x;
-        miny = box.y;
-        maxr = box.x + box.w;
-        maxb = box.y + box.h;
-      } else {
-        if (box.x < minx)
-          minx = box.x;
-        if (box.y < miny)
-          miny = box.y;
-        if (box.x + box.w > maxr)
-          maxr = box.x + box.w;
-        if (box.y + box.h > maxb)
-          maxb = box.y + box.h;
+    if (snapshotEnabled(output)) {
+      var box = metrics(output);
+      if (box) {
+        xs.push(box.x);
+        ys.push(box.y);
+        if (outputName === name)
+          mine = { x: box.x, y: box.y };
       }
-      others += 1;
     }
     index += 1;
   }
-  if (!mine || others < 1)
+  if (!mine)
     return "";
-  var best = "";
-  var gap = -1;
-  function consider(ok, label, distance) {
-    if (!ok)
-      return;
-    if (best === "" || distance > gap) {
-      best = label;
-      gap = distance;
-    }
+  var col = clusterIndex(xs, mine.x);
+  var row = clusterIndex(ys, mine.y);
+  return CELLS[row * 3 + col];
+}
+
+function firstEmpty(taken) {
+  var index = 0;
+  while (index < CELLS.length) {
+    if (!taken[CELLS[index]])
+      return CELLS[index];
+    index += 1;
   }
-  consider(mine.x + mine.w <= minx + 2, "left", minx - (mine.x + mine.w));
-  consider(mine.x >= maxr - 2, "right", mine.x - maxr);
-  consider(mine.y + mine.h <= miny + 2, "above", miny - (mine.y + mine.h));
-  consider(mine.y >= maxb - 2, "below", mine.y - maxb);
-  return best;
+  return "";
+}
+
+function cellMap(outputs) {
+  var assigned = {};
+  var taken = {};
+  var index = 0;
+  while (index < outputs.length) {
+    var output = outputs[index];
+    var name = output && typeof output.name === "string" ? output.name : "";
+    var cell = "";
+    if (name && typeof places[name] === "string")
+      cell = knownCell(places[name]);
+    if (name && !cell && output && typeof output.cell === "string")
+      cell = knownCell(output.cell);
+    if (name && cell && !taken[cell]) {
+      assigned[name] = cell;
+      taken[cell] = name;
+    }
+    index += 1;
+  }
+  index = 0;
+  while (index < outputs.length) {
+    output = outputs[index];
+    name = output && typeof output.name === "string" ? output.name : "";
+    if (name && !assigned[name] && snapshotEnabled(output)) {
+      cell = cellFromGeometry(name, outputs);
+      if (cell && !taken[cell]) {
+        assigned[name] = cell;
+        taken[cell] = name;
+      }
+    }
+    index += 1;
+  }
+  index = 0;
+  while (index < outputs.length) {
+    output = outputs[index];
+    name = output && typeof output.name === "string" ? output.name : "";
+    if (name && !assigned[name]) {
+      cell = firstEmpty(taken);
+      if (cell) {
+        assigned[name] = cell;
+        taken[cell] = name;
+      }
+    }
+    index += 1;
+  }
+  return assigned;
+}
+
+function placeOf(name, outputs) {
+  var assigned = cellMap(outputs);
+  return assigned[name] || "";
+}
+
+function nameInCell(assigned, cell) {
+  var name;
+  for (name in assigned) {
+    if (assigned[name] === cell)
+      return name;
+  }
+  return "";
 }
 
 function span(count, gap) {
@@ -198,28 +323,129 @@ function addTarget(list, item) {
   list.push(item);
 }
 
+function rows() {
+  if (placeError) {
+    return {
+      error: 169,
+      enabledLabel: 186,
+      enabled: 195,
+      scaleLabel: 226,
+      scale: 235,
+      numberingLabel: 266,
+      numbering: 275,
+      keep: 298
+    };
+  }
+  return {
+    error: 0,
+    enabledLabel: 170,
+    enabled: 182,
+    scaleLabel: 212,
+    scale: 224,
+    numberingLabel: 254,
+    numbering: 266,
+    keep: 294
+  };
+}
+
 function buildTargets(outputs) {
   var list = [];
   var name = chosen(outputs);
+  var layout = rows();
+  var assigned = cellMap(outputs);
+  var mirrored = roleNow(outputs) === "mirror";
+  placeError = "";
+  try {
+    var screens = screensSnap();
+    if (screens && typeof screens.placeError === "string")
+      placeError = screens.placeError;
+  } catch (error) {
+    void error;
+  }
+  layout = rows();
+  if (placeError) {
+    shift = layout.error + " " + layout.enabledLabel + " " + layout.enabled + " " + layout.scaleLabel + " "
+      + layout.scale + " " + layout.numberingLabel + " " + layout.numbering + " " + layout.keep;
+  } else {
+    shift = "";
+  }
   if (!name) {
     notice = "No display is connected.";
     addTarget(list, { label: notice, x: 16, y: 36, w: WIDTH - 32, h: 28, action: "", detail: "" });
   } else {
-    notice = "";
-    var chipW = span(outputs.length, 8);
-    var index = 0;
-    while (index < outputs.length) {
-      var output = outputs[index];
-      var outputName = output && typeof output.name === "string" ? output.name : "";
+    notice = placeError;
+    var chipW = span(2, 8);
+    var currentRole = roleNow(outputs);
+    addTarget(list, {
+      label: "Extend",
+      x: 16,
+      y: 42,
+      w: chipW,
+      h: ROW_H,
+      action: "monitor-role",
+      detail: "extend",
+      on: currentRole === "extend"
+    });
+    addTarget(list, {
+      label: "Mirror",
+      x: 16 + chipW + 8,
+      y: 42,
+      w: chipW,
+      h: ROW_H,
+      action: "monitor-role",
+      detail: "mirror " + name,
+      on: currentRole === "mirror"
+    });
+    var gridY = [86, 112, 138];
+    var cellIndex = 0;
+    while (cellIndex < CELLS.length) {
+      var cell = CELLS[cellIndex];
+      var occupant = nameInCell(assigned, cell);
+      var col = cellIndex % 3;
+      var row = Math.floor(cellIndex / 3);
+      var occupantOff = occupant && !enabledOf(outputs, occupant);
       addTarget(list, {
-        label: outputName,
-        x: 16 + index * (chipW + 8),
-        y: 36,
-        w: chipW,
-        h: 28,
-        action: "select",
-        detail: outputName,
-        on: outputName === name
+        label: occupant,
+        x: 16 + col * (CELL_W + GAP),
+        y: gridY[row],
+        w: CELL_W,
+        h: ROW_H,
+        action: occupant ? "select" : (mirrored ? "" : "cell-place"),
+        detail: occupant ? occupant : cell,
+        on: occupant === name,
+        dim: mirrored || (occupant && occupant !== name),
+        strike: occupantOff,
+        cell: cell
+      });
+      cellIndex += 1;
+    }
+    var on = enabledOf(outputs, name);
+    addTarget(list, {
+      label: on ? "On" : "Off",
+      x: 16,
+      y: layout.enabled,
+      w: WIDTH - 32,
+      h: ROW_H,
+      action: "enabled-toggle",
+      detail: name,
+      on: on
+    });
+    var currentScale = scaleOf(outputs, name);
+    var scaleW = span(6, 8);
+    var index = 0;
+    var scaleDim = !on;
+    while (index < SCALES.length) {
+      addTarget(list, {
+        label: SCALES[index],
+        x: 16 + index * (scaleW + 8),
+        y: layout.scale,
+        w: scaleW,
+        h: ROW_H,
+        action: scaleDim ? "" : "display-scale",
+        detail: name + " " + SCALES[index],
+        id: "scale-" + SCALES[index],
+        on: currentScale === SCALES[index],
+        dim: scaleDim
       });
       index += 1;
     }
@@ -233,84 +459,29 @@ function buildTargets(outputs) {
       addTarget(list, {
         label: modes[index].label,
         x: 16 + index * (modeW + 8),
-        y: 72,
+        y: layout.numbering,
         w: modeW,
-        h: 28,
+        h: ROW_H,
         action: "workspace-mode",
         detail: modes[index].detail,
         on: mode === modes[index].detail
       });
       index += 1;
     }
-    var currentScale = scaleOf(outputs, name);
-    var currentPlace = placeOf(name, outputs);
-    var currentRole = roleNow(outputs);
-    var scaleW = span(6, 8);
-    index = 0;
-    while (index < SCALES.length) {
-      addTarget(list, {
-        label: SCALES[index],
-        x: 16 + index * (scaleW + 8),
-        y: 108,
-        w: scaleW,
-        h: 28,
-        action: "display-scale",
-        detail: name + " " + SCALES[index],
-        id: "scale-" + SCALES[index],
-        on: currentScale === SCALES[index]
-      });
-      index += 1;
-    }
-    var placeW = span(4, 8);
-    index = 0;
-    while (index < PLACES.length) {
-      addTarget(list, {
-        label: PLACE_LABELS[index],
-        x: 16 + index * (placeW + 8),
-        y: 144,
-        w: placeW,
-        h: 28,
-        action: "monitor-place",
-        detail: name + " " + PLACES[index],
-        on: currentPlace === PLACES[index]
-      });
-      index += 1;
-    }
-    var roles = [
-      { label: "Extend", detail: "extend", verb: "extend" },
-      { label: "Mirror", detail: "mirror " + name, verb: "mirror" },
-      { label: "This screen", detail: "single " + name, verb: "single" }
-    ];
-    var roleW = span(3, 8);
-    index = 0;
-    while (index < roles.length) {
-      addTarget(list, {
-        label: roles[index].label,
-        x: 16 + index * (roleW + 8),
-        y: 180,
-        w: roleW,
-        h: 28,
-        action: "monitor-role",
-        detail: roles[index].detail,
-        on: currentRole === roles[index].verb
-      });
-      index += 1;
-    }
   }
   if (pending && name) {
     var keepW = span(2, 8);
-    addTarget(list, { label: "Keep", x: 16, y: 252, w: keepW, h: 28, action: "monitor-keep", detail: "" });
+    addTarget(list, { label: "Keep", x: 16, y: layout.keep, w: keepW, h: ROW_H, action: "monitor-keep", detail: "" });
     addTarget(list, {
       label: "Revert",
       x: 16 + keepW + 8,
-      y: 252,
+      y: layout.keep,
       w: keepW,
-      h: 28,
+      h: ROW_H,
       action: "monitor-revert",
       detail: ""
     });
   }
-  addTarget(list, { label: "Back", x: 16, y: 288, w: WIDTH - 32, h: 28, action: "open-plugin", detail: "menu" });
   targets = list;
   if (!name)
     shown = "none";
@@ -335,11 +506,15 @@ function loadDesk() {
     return;
   scales = {};
   places = {};
+  enableds = {};
   arrangement = "";
+  placeError = "";
   try {
-    var screens = shellApi.data.get("screens");
+    var screens = screensSnap();
     if (screens)
       mode = canonicalMode(screens.mode);
+    if (screens && typeof screens.placeError === "string")
+      placeError = screens.placeError;
     var outputs = outputsOf(screens);
     var index = 0;
     while (index < outputs.length) {
@@ -358,22 +533,29 @@ function loadDesk() {
 }
 
 function clearStaged() {
-  stagedMode = false;
   stagedRole = "";
   stagedPlace = false;
+  stagedEnabled = false;
 }
 
 function planOf() {
   var parts = [];
   var name;
-  if (stagedMode)
-    parts.push("mode " + mode);
   if (stagedRole)
     parts.push("role " + stagedRole);
   if (stagedPlace) {
     for (name in places) {
       if (places[name])
         parts.push("place " + name + " " + places[name]);
+    }
+  }
+  if (stagedEnabled) {
+    var outputs = outputList();
+    for (name in enableds) {
+      var want = enableds[name];
+      var was = snapshotEnabled(outputNamed(outputs, name));
+      if (want !== was)
+        parts.push((want ? "enable " : "disable ") + name);
     }
   }
   var plan = "";
@@ -398,19 +580,28 @@ function remember(target) {
     var scaleParts = target.detail.split(" ");
     if (scaleParts.length >= 2)
       scales[scaleParts[0]] = scaleParts[1];
-  } else if (target.action === "monitor-place") {
-    var placeParts = target.detail.split(" ");
-    if (placeParts.length >= 2)
-      places[placeParts[0]] = placeParts[1];
-    stagedPlace = true;
+  } else if (target.action === "cell-place") {
+    var outputs = outputList();
+    var name = chosen(outputs);
+    if (name && target.detail) {
+      places[name] = target.detail;
+      stagedPlace = true;
+      pending = true;
+    }
+  } else if (target.action === "enabled-toggle") {
+    outputs = outputList();
+    name = target.detail;
+    var on = enabledOf(outputs, name);
+    if (on && enabledCount(outputs) <= 1)
+      return;
+    enableds[name] = !on;
+    stagedEnabled = true;
     pending = true;
   } else if (target.action === "monitor-role") {
     if (target.detail === "extend")
       arrangement = "extend";
     else if (target.detail.indexOf("mirror ") === 0)
       arrangement = "mirror";
-    else if (target.detail.indexOf("single ") === 0)
-      arrangement = "single";
     stagedRole = target.detail;
     pending = true;
   }
@@ -422,6 +613,11 @@ function ask(target) {
   if (!target || !target.action)
     return;
   if (target.action === "monitor-revert") {
+    try {
+      shellApi.request("monitor-revert");
+    } catch (error) {
+      void error;
+    }
     clearStaged();
     pending = false;
     loadDesk();
@@ -430,7 +626,10 @@ function ask(target) {
   if (target.action === "monitor-keep") {
     var plan = planOf();
     clearStaged();
-    remember(target);
+    places = {};
+    enableds = {};
+    arrangement = "";
+    pending = false;
     if (plan) {
       try {
         shellApi.request("monitor-keep", plan);
@@ -438,10 +637,11 @@ function ask(target) {
         void error;
       }
     }
-    buildTargets(outputList());
+    loadDesk();
     return;
   }
-  var deferred = target.action === "monitor-place" || target.action === "monitor-role";
+  var deferred = target.action === "cell-place" || target.action === "monitor-role"
+    || target.action === "enabled-toggle";
   remember(target);
   if (!deferred && target.action !== "select") {
     try {
@@ -491,25 +691,54 @@ function palette() {
   } catch (error) {
     void error;
   }
+  colors.dim = colors.foreground + "80";
   return colors;
+}
+
+function paintLabel(ctx, text, y, colors) {
+  ctx.fillText(text, 16, y, { size: 12, color: colors.accent, align: "left", baseline: "middle" });
 }
 
 function paint(ctx) {
   var colors = palette();
+  var outputs = outputList();
+  var name = chosen(outputs);
+  var layout = rows();
   ctx.fillRect(0, 0, WIDTH, HEIGHT, colors.background);
   ctx.fillText("Displays", 16, 18, { size: 14, color: colors.accent, align: "left", baseline: "middle" });
+  if (name) {
+    paintLabel(ctx, "Arrangement", 30, colors);
+    paintLabel(ctx, "Display & Position", 72, colors);
+    if (placeError)
+      ctx.fillText(placeError, 16, layout.error, { size: 12, color: colors.foreground, align: "left", baseline: "middle" });
+    paintLabel(ctx, name + " Enabled", layout.enabledLabel, colors);
+    paintLabel(ctx, name + " Scale", layout.scaleLabel, colors);
+    paintLabel(ctx, "Workspace Numbering", layout.numberingLabel, colors);
+  }
   var index = 0;
   while (index < targets.length) {
     var target = targets[index];
     var hot = index === cursor || target.on === true;
-    if (hot)
+    if (target.cell)
+      ctx.strokeRect(target.x, target.y, target.w, target.h, colors.dim, 1);
+    if (hot && !target.dim)
       ctx.fillRect(target.x, target.y, target.w, target.h, colors.accent);
-    ctx.fillText(target.label, target.x + target.w / 2, target.y + target.h / 2, {
-      size: 13,
-      color: hot ? colors.background : colors.foreground,
-      align: "center",
-      baseline: "middle"
-    });
+    else if (hot && target.cell)
+      ctx.fillRect(target.x, target.y, target.w, target.h, colors.accent);
+    var color = colors.foreground;
+    if (hot && !target.dim)
+      color = colors.background;
+    else if (target.dim)
+      color = colors.dim;
+    if (target.label)
+      ctx.fillText(target.label, target.x + target.w / 2, target.y + target.h / 2, {
+        size: 13,
+        color: color,
+        align: "center",
+        baseline: "middle"
+      });
+    if (target.strike)
+      ctx.strokeLine(target.x + 8, target.y + target.h / 2, target.x + target.w - 8, target.y + target.h / 2, color, 1);
     index += 1;
   }
 }

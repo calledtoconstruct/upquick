@@ -204,6 +204,8 @@ void DockController::show_menu_realm(const std::string &slot)
         realm->destroy_card();
         if (menu_ != nullptr)
             menu_->close_menu();
+        if (open_slot_ != "monitors")
+            release_displays_sheet();
         return;
     }
     if (menu_ == nullptr)
@@ -221,6 +223,10 @@ void DockController::show_menu_realm(const std::string &slot)
     realm->note_opened();
     realm->show_card();
     realm->draw_card();
+    if (slot == "monitors")
+        claim_displays_sheet();
+    else if (open_slot_ != "monitors")
+        release_displays_sheet();
 }
 
 void DockController::close_menu()
@@ -246,6 +252,8 @@ void DockController::close_menu()
     }
     if (menu_ != nullptr)
         menu_->close_menu();
+    if (open_slot_ != "monitors")
+        release_displays_sheet();
 }
 
 void DockController::open_page(const std::string &page)
@@ -352,6 +360,19 @@ void DockController::finish_shell_request(const std::string &action, const std::
         refresh_bluetooth();
         JsRealm *realm = realm_for_slot("bluetooth");
         if (realm != nullptr && (open_slot_ == "bluetooth" || menu_slot_ == "bluetooth")) {
+            realm->show_card();
+            realm->draw_card();
+        }
+        return;
+    }
+    if (action == "monitor-keep" || action == "monitor-place" || action == "monitor-enable"
+        || action == "monitor-revert" || action == "monitor-role" || action == "display-scale"
+        || action == "workspace-mode") {
+        actions_.wait_children(10000);
+        refresh_screens();
+        publish();
+        JsRealm *realm = realm_for_slot("monitors");
+        if (realm != nullptr && (open_slot_ == "monitors" || menu_slot_ == "monitors")) {
             realm->show_card();
             realm->draw_card();
         }

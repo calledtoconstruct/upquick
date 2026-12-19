@@ -553,6 +553,11 @@ DeskPlace desk_place_for_screen(const std::string &screens, const std::string &s
     struct Output {
         std::string name;
         bool primary = false;
+        bool placed = false;
+        int x = 0;
+        int y = 0;
+        int width = 0;
+        int height = 0;
     };
     std::vector<Output> primary;
     std::vector<Output> rest;
@@ -562,16 +567,52 @@ DeskPlace desk_place_for_screen(const std::string &screens, const std::string &s
         const JsonValue *name = item.find("name");
         if (name == nullptr || name->type != JsonValue::Type::String || name->text.empty())
             continue;
+        bool enabled = true;
+        if (const JsonValue *field = item.find("enabled"))
+            enabled = field->as_bool(true);
+        if (!enabled)
+            continue;
         Output output;
         output.name = name->text;
         if (const JsonValue *flag = item.find("primary"))
             output.primary = flag->as_bool(false);
+        const JsonValue *width = item.find("width");
+        const JsonValue *height = item.find("height");
+        const JsonValue *x = item.find("x");
+        const JsonValue *y = item.find("y");
+        if (width != nullptr && height != nullptr && x != nullptr && y != nullptr
+            && width->type == JsonValue::Type::Number && height->type == JsonValue::Type::Number
+            && x->type == JsonValue::Type::Number && y->type == JsonValue::Type::Number
+            && width->as_int(0) > 0 && height->as_int(0) > 0) {
+            output.placed = true;
+            output.x = x->as_int(0);
+            output.y = y->as_int(0);
+            output.width = width->as_int(0);
+            output.height = height->as_int(0);
+        }
         if (output.primary)
             primary.push_back(std::move(output));
         else
             rest.push_back(std::move(output));
     }
     primary.insert(primary.end(), rest.begin(), rest.end());
+    std::vector<Output> kept;
+    for (Output &output : primary) {
+        if (output.placed) {
+            bool clone = false;
+            for (const Output &prior : kept) {
+                if (prior.placed && prior.x == output.x && prior.y == output.y && prior.width == output.width
+                    && prior.height == output.height) {
+                    clone = true;
+                    break;
+                }
+            }
+            if (clone)
+                continue;
+        }
+        kept.push_back(std::move(output));
+    }
+    primary.swap(kept);
     const int outputs = static_cast<int>(primary.size());
     const std::vector<int> split = single_split(root, outputs);
     int start = 1;
@@ -735,6 +776,29 @@ ClickResult module_click(const std::string &id)
         return result;
     result.command = true;
     return result;
+}
+
+bool displays_name_card(bool sheet_open, bool output_on)
+{
+    return sheet_open && output_on;
+}
+
+bool displays_sheet_open(const std::string &body, bool owner_alive)
+{
+    if (!owner_alive || body.size() < 6 || body.compare(0, 4, "pid=") != 0)
+        return false;
+    int pid = 0;
+    for (std::size_t i = 4; i < body.size(); ++i) {
+        const char c = body[i];
+        if (c == '\n' || c == '\r')
+            break;
+        if (c < '0' || c > '9')
+            return false;
+        pid = pid * 10 + (c - '0');
+        if (pid > 4194304)
+            return false;
+    }
+    return pid > 1;
 }
 
 PressResult module_press(const std::string &id, bool slot_loaded)

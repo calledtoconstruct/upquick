@@ -42,7 +42,10 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
+#include <unistd.h>
 #include <sys/stat.h>
+#include <signal.h>
 #include <unistd.h>
 #include <xcb/randr.h>
 #include <xcb/xcb.h>
@@ -300,6 +303,7 @@ DockController::DockController(UpQuickBar *bar)
 
 DockController::~DockController()
 {
+    release_displays_sheet();
     close_menu();
     if (notify_ != nullptr) {
         notify_->kill();
@@ -611,11 +615,35 @@ void set_desk_editing(bool on, const std::string &owner)
     out << '\n';
 }
 
-// Mode, split, names, and editing. A change to any of them refreshes the screens snapshot.
+// Mode, split, names, editing, cells, and a place rejection. A change to any of them refreshes the screens snapshot.
 std::string saved_desk_stamp()
 {
     return desk_file("desk-mode") + "\n" + desk_file("desk-split") + "\n" + desk_file("desk-names") + "\n"
-        + desk_file("desk-editing");
+        + desk_file("desk-editing") + "\n" + desk_file("desk-cells") + "\n" + desk_file("desk-place-error");
+}
+
+// Missing enabled counts as on. A pin that is not listed is off.
+bool output_on_for_pin(const std::string &screens, const std::string &pin)
+{
+    if (pin.empty())
+        return false;
+    JsonValue root;
+    if (!json_parse(screens, &root) || root.type != JsonValue::Type::Object)
+        return false;
+    const JsonValue *list = root.find("outputs");
+    if (list == nullptr || list->type != JsonValue::Type::Array)
+        return false;
+    for (const JsonValue &item : list->array) {
+        if (item.type != JsonValue::Type::Object)
+            continue;
+        const JsonValue *name = item.find("name");
+        if (name == nullptr || name->type != JsonValue::Type::String || name->text != pin)
+            continue;
+        if (const JsonValue *field = item.find("enabled"))
+            return field->as_bool(true);
+        return true;
+    }
+    return false;
 }
 
 } // namespace
@@ -630,6 +658,13 @@ void DockController::poll_inputs()
             have_split_preview_ = false;
         refresh_screens();
         publish();
+        if (open_slot_ == "monitors" || menu_slot_ == "monitors") {
+            JsRealm *realm = realm_for_slot("monitors");
+            if (realm != nullptr && realm->alive()) {
+                realm->show_card();
+                realm->draw_card();
+            }
+        }
     }
     // The other bar releases on its own poll. Retry here so this bar
     // takes the keyboard without waiting for the next one-second sample.
@@ -658,6 +693,43 @@ void DockController::poll_inputs()
         note_i3();
         publish();
     }
+    if (open_slot_ == "monitors" || menu_slot_ == "monitors") {
+        if (!displays_sheet_owned_ || !upquick_runtime_present("displays-sheet"))
+            claim_displays_sheet();
+    }
+    sync_name_card();
+}
+
+void DockController::claim_displays_sheet()
+{
+    upquick_write_runtime("displays-sheet", "pid=" + std::to_string(static_cast<int>(getpid())) + "\n");
+    displays_sheet_owned_ = true;
+    sync_name_card();
+}
+
+void DockController::release_displays_sheet()
+{
+    if (!displays_sheet_owned_)
+        return;
+    upquick_clear_runtime("displays-sheet");
+    displays_sheet_owned_ = false;
+    sync_name_card();
+}
+
+void DockController::sync_name_card()
+{
+    if (bar_ == nullptr)
+        return;
+    std::string body;
+    const bool present = upquick_peek_runtime("displays-sheet", &body);
+    int owner = 0;
+    if (present && body.compare(0, 4, "pid=") == 0)
+        owner = std::atoi(body.c_str() + 4);
+    const bool owner_alive = owner > 1 && kill(static_cast<pid_t>(owner), 0) == 0;
+    const bool sheet_open = present && displays_sheet_open(body, owner_alive);
+    const bool output_on = have_output_ && output_on_for_pin(screens_cache_, pin_);
+    const bool show = displays_name_card(sheet_open, output_on) && !pin_.empty();
+    bar_->set_name_card(show, pin_, x_, y_, width_, height_);
 }
 
 void DockController::try_i3()
@@ -850,11 +922,14 @@ void DockController::scroll_workspace(int direction)
 
 void DockController::close_popup()
 {
+    const bool monitors = open_slot_ == "monitors";
     JsRealm *realm = open_slot_.empty() ? nullptr : realm_for_slot(open_slot_);
     if (realm != nullptr)
         realm->hide_card();
     if (surface_ != nullptr)
         surface_->close_popup();
+    if (monitors && menu_slot_ != "monitors")
+        release_displays_sheet();
 }
 
 void DockController::modules_painted(const std::vector<ModuleSpan> &modules)
@@ -881,9 +956,12 @@ void DockController::popup_changed(const std::string &module_id, bool mapped)
     if (mapped || open_slot_.empty())
         return;
     JsRealm *realm = realm_for_slot(open_slot_);
+    const bool monitors = open_slot_ == "monitors";
     open_slot_.clear();
     if (realm != nullptr)
         realm->destroy_card();
+    if (monitors && menu_slot_ != "monitors")
+        release_displays_sheet();
 }
 
 void DockController::sync_place()
@@ -956,6 +1034,7 @@ void DockController::apply_pass()
             saw_no_output_ = true;
         }
         have_output_ = false;
+        sync_name_card();
         return;
     }
 
@@ -979,6 +1058,7 @@ void DockController::apply_pass()
     width_ = selected->width;
     height_ = selected->height;
     sync_place();
+    sync_name_card();
     if (!was_mapped) {
         const StrutPartial strut = strut_partial(selected->x, selected->y, selected->width);
         std::fprintf(stderr,
@@ -1399,6 +1479,8 @@ void DockController::activate_slot(const std::string &slot)
             realm->destroy_card();
             open_slot_.clear();
             close_popup();
+            if (menu_slot_ != "monitors")
+                release_displays_sheet();
             return;
         }
         const SurfaceGrant grant = surface_->handoff_module(slot, card.width, card.height);
@@ -1406,11 +1488,17 @@ void DockController::activate_slot(const std::string &slot)
             realm->destroy_card();
             open_slot_.clear();
             close_popup();
+            if (menu_slot_ != "monitors")
+                release_displays_sheet();
             return;
         }
         realm->note_opened();
         realm->show_card();
         realm->draw_card();
+        if (slot == "monitors")
+            claim_displays_sheet();
+        else if (menu_slot_ != "monitors")
+            release_displays_sheet();
         return;
     }
     if (!open_slot_.empty()) {
@@ -1422,6 +1510,8 @@ void DockController::activate_slot(const std::string &slot)
     const JsRealm::CardOpen card = realm->begin_card();
     if (card.closed || !realm->alive()) {
         realm->destroy_card();
+        if (menu_slot_ != "monitors")
+            release_displays_sheet();
         return;
     }
     open_slot_ = slot;
@@ -1429,11 +1519,17 @@ void DockController::activate_slot(const std::string &slot)
     if (grant.result != SurfaceResult::Ok) {
         realm->destroy_card();
         open_slot_.clear();
+        if (menu_slot_ != "monitors")
+            release_displays_sheet();
         return;
     }
     realm->note_opened();
     realm->show_card();
     realm->draw_card();
+    if (slot == "monitors")
+        claim_displays_sheet();
+    else if (menu_slot_ != "monitors")
+        release_displays_sheet();
 }
 
 void DockController::popup_settled(int content_width, int content_height)

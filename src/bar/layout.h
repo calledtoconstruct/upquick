@@ -331,3 +331,7 @@ int desk_showing_index(const std::string &pin, const std::vector<I3Workspace> &w
 BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plugin_order = {});
 ClickResult module_click(const std::string &id);
 PressResult module_press(const std::string &id, bool slot_loaded = false);
+// True only while the Displays card is open and this output is on.
+bool displays_name_card(bool sheet_open, bool output_on);
+// True only when the runtime flag names a live owner pid.
+bool displays_sheet_open(const std::string &body, bool owner_alive);

@@ -16,6 +16,7 @@ struct KeyRow {
 struct ScreenOutput {
     std::string name;
     bool primary = false;
+    bool enabled = true;
     std::string mode;
     int width = 0;
     int height = 0;

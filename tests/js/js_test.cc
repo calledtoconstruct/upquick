@@ -775,6 +775,15 @@ void check_hardware_requests()
     expect(bad_factor.kind == RequestKind::Unbound, "an unknown factor does not scale", __LINE__);
     const ShellRequest place = shell_request("monitor-place", "HDMI-1 left", "/tmp", "/up", "");
     expect(same_argv(place.argv, {"/usr/local/bin/up-desk", "place", "HDMI-1", "left"}), "place spawns the desk tool", __LINE__);
+    const ShellRequest place_cell = shell_request("monitor-place", "HDMI-1 nw", "/tmp", "/up", "");
+    expect(same_argv(place_cell.argv, {"/usr/local/bin/up-desk", "place", "HDMI-1", "nw"}),
+           "a cell place spawns the desk tool", __LINE__);
+    const ShellRequest enable_off = shell_request("monitor-enable", "HDMI-1 off", "/tmp", "/up", "");
+    expect(same_argv(enable_off.argv, {"/usr/local/bin/up-desk", "disable", "HDMI-1"}),
+           "turning a screen off disables it", __LINE__);
+    const ShellRequest enable_on = shell_request("monitor-enable", "HDMI-1 on", "/tmp", "/up", "");
+    expect(same_argv(enable_on.argv, {"/usr/local/bin/up-desk", "enable", "HDMI-1"}),
+           "turning a screen on enables it", __LINE__);
     const ShellRequest mode = shell_request("workspace-mode", "separate", "/tmp", "/up", "");
     expect(same_argv(mode.argv, {"/usr/local/bin/up-desk", "mode", "separate"}), "separate is a desk mode", __LINE__);
     const ShellRequest old_mode = shell_request("workspace-mode", "each", "/tmp", "/up", "");
@@ -794,9 +803,16 @@ void check_hardware_requests()
     expect(same_argv(extend.argv, {"/usr/local/bin/up-desk", "role", "extend"}), "extend spawns the desk tool", __LINE__);
     const ShellRequest kept = shell_request("monitor-keep", "", "/tmp", "/up", "");
     expect(same_argv(kept.argv, {"/usr/local/bin/up-desk", "keep"}), "keep with no plan reloads the desktop", __LINE__);
+    const ShellRequest reverted = shell_request("monitor-revert", "", "/tmp", "/up", "");
+    expect(same_argv(reverted.argv, {"/usr/local/bin/up-desk", "revert"}), "revert spawns the desk tool", __LINE__);
     const ShellRequest commit = shell_request("monitor-keep", "mode separate place HDMI-1 right", "/tmp", "/up", "");
     expect(same_argv(commit.argv, {"/usr/local/bin/up-desk", "commit", "mode separate place HDMI-1 right"}),
            "keep with a plan commits that layout", __LINE__);
+    const ShellRequest cell_plan = shell_request("monitor-keep", "place HDMI-1 nw disable HDMI-1 enable eDP-1", "/tmp",
+                                                "/up", "");
+    expect(same_argv(cell_plan.argv,
+                     {"/usr/local/bin/up-desk", "commit", "place HDMI-1 nw disable HDMI-1 enable eDP-1"}),
+           "keep commits a cell place and enable changes", __LINE__);
     const ShellRequest single_plan = shell_request("monitor-keep", "mode single", "/tmp", "/up", "");
     expect(same_argv(single_plan.argv, {"/usr/local/bin/up-desk", "commit", "mode single"}), "single stays a plan", __LINE__);
     const ShellRequest old_plan = shell_request("monitor-keep", "mode each", "/tmp", "/up", "");
@@ -830,27 +846,137 @@ void check_monitors_card()
     actions.hook = ignore_spawn;
     JsRealm realm("monitors", "monitors");
     realm.bind_actions(&actions, "/tmp");
-    bind_theme(realm, many_screens(), "");
+    bind_theme(realm,
+               "{\"outputs\":["
+               "{\"name\":\"eDP-1\",\"primary\":true,\"mode\":\"1920x1080\",\"width\":1920,\"height\":1080,"
+               "\"x\":0,\"y\":0,\"scale\":\"1\",\"cell\":\"c\"},"
+               "{\"name\":\"HDMI-1\",\"primary\":false,\"mode\":\"1920x1080\",\"width\":1920,\"height\":1080,"
+               "\"x\":1920,\"y\":0,\"scale\":\"1\",\"cell\":\"e\"}]}",
+               "");
     expect(realm.start(source, "main.js", {}) == JsStart::Ready, "monitors card loads", __LINE__);
     const JsRealm::CardOpen card = realm.begin_card();
     expect(!card.closed, "monitors card opens", __LINE__);
     realm.note_opened();
     realm.show_card();
-    realm.pointer_card("up", "left", 50, 122, 0);
+    QImage monitors_frame;
+    realm.bind_frame([&monitors_frame](QImage image, bool replace, bool) {
+        if (replace)
+            monitors_frame = image;
+    });
+    realm.draw_card();
+    const QImage monitors_image = straight(monitors_frame);
+    expect(monitors_image.width() == 480 && monitors_image.height() == 320, "monitors frame is 480 by 320",
+           __LINE__);
+    const QRgb empty_cell = monitors_image.pixel(16, 97);
+    expect(qRed(empty_cell) != 0x1e || qGreen(empty_cell) != 0x1e || qBlue(empty_cell) != 0x2e,
+           "an empty grid cell is painted", __LINE__);
+    realm.pointer_card("up", "left", 50, 235, 0);
     expect(actions.recorded.size() == 1, "a click on 1 runs one command", __LINE__);
     if (!actions.recorded.empty()) {
         expect(same_argv(actions.recorded[0], {"xrandr", "--output", "eDP-1", "--scale", "1x1"}),
                "1 sets the first output to normal scale", __LINE__);
     }
-    realm.pointer_card("up", "left", 69, 158, 0);
-    expect(actions.recorded.size() == 1, "left waits for keep", __LINE__);
-    realm.pointer_card("up", "left", 20, 266, 0);
+    realm.pointer_card("up", "left", 88, 123, 0);
+    expect(actions.recorded.size() == 1, "a cell place waits for keep", __LINE__);
+    expect_str(realm.global_string("shown"), "eDP-1 separate 1 w extend",
+               "a staged place moves the selected name", __LINE__);
+    realm.pointer_card("up", "left", 50, 305, 0);
     expect(actions.recorded.size() == 2
-               && same_argv(actions.recorded[1], {"/usr/local/bin/up-desk", "commit", "place eDP-1 left"}),
+               && same_argv(actions.recorded[1], {"/usr/local/bin/up-desk", "commit", "place eDP-1 w"}),
            "keep places the selected output", __LINE__);
+    expect_str(realm.global_string("shown"), "eDP-1 separate 1 c extend",
+               "keep paints the snapshot cell again", __LINE__);
     const std::size_t before = actions.recorded.size();
     realm.pointer_card("up", "left", 40, 8, 0);
     expect(actions.recorded.size() == before, "a click on the title does nothing", __LINE__);
+
+    ActionRunner off_actions;
+    off_actions.hook = ignore_spawn;
+    JsRealm off("monitors", "monitors");
+    off.bind_actions(&off_actions, "/tmp");
+    bind_theme(off,
+               "{\"outputs\":["
+               "{\"name\":\"eDP-1\",\"primary\":false,\"mode\":\"\",\"enabled\":false,\"cell\":\"e\"},"
+               "{\"name\":\"HDMI-1\",\"primary\":false,\"mode\":\"1920x1080\",\"width\":1920,\"height\":1080,"
+               "\"x\":0,\"y\":0,\"scale\":\"1\",\"cell\":\"w\"}]}",
+               "");
+    expect(off.start(source, "main.js", {}) == JsStart::Ready, "disabled-screen card loads", __LINE__);
+    expect(!off.begin_card().closed, "disabled-screen card opens", __LINE__);
+    off.note_opened();
+    off.show_card();
+    expect(off.global_string("shown").find("eDP-1") != std::string::npos, "the off screen stays on the card",
+           __LINE__);
+    off.pointer_card("up", "left", 392, 123, 0);
+    off.pointer_card("up", "left", 50, 193, 0);
+    expect(off_actions.recorded.empty(), "enable waits for keep", __LINE__);
+    off.pointer_card("up", "left", 50, 305, 0);
+    expect(off_actions.recorded.size() == 1
+               && same_argv(off_actions.recorded[0], {"/usr/local/bin/up-desk", "commit", "enable eDP-1"}),
+           "keep turns the selected screen back on", __LINE__);
+    off.draw_card();
+
+    JsRealm rejected("monitors", "monitors");
+    ActionRunner rejected_actions;
+    rejected_actions.hook = ignore_spawn;
+    rejected.bind_actions(&rejected_actions, "/tmp");
+    bind_theme(rejected,
+               "{\"placeError\":\"eDP-1 cannot fit in c\",\"outputs\":["
+               "{\"name\":\"eDP-1\",\"primary\":true,\"mode\":\"1920x1080\",\"width\":1920,\"height\":1080,"
+               "\"x\":0,\"y\":0,\"scale\":\"1\",\"cell\":\"w\"},"
+               "{\"name\":\"HDMI-1\",\"primary\":false,\"mode\":\"1920x1080\",\"width\":1920,\"height\":1080,"
+               "\"x\":1920,\"y\":0,\"scale\":\"1\",\"cell\":\"e\"}]}",
+               "");
+    expect(rejected.start(source, "main.js", {}) == JsStart::Ready, "rejected-place card loads", __LINE__);
+    expect(!rejected.begin_card().closed, "rejected-place card opens", __LINE__);
+    rejected.note_opened();
+    rejected.show_card();
+    expect(rejected.global_string("notice").find("eDP-1 cannot fit in c") != std::string::npos,
+           "the card shows the place rejection", __LINE__);
+    expect_str(rejected.global_string("shift"), "169 186 195 226 235 266 275 298",
+               "rejection labels sit in clear gaps above their rows", __LINE__);
+    expect_str(rejected.global_string("shown"), "eDP-1 separate 1 w extend",
+               "a rejected snapshot keeps the saved cell", __LINE__);
+    rejected.pointer_card("up", "left", 240, 123, 0);
+    expect_str(rejected.global_string("shown"), "eDP-1 separate 1 c extend",
+               "a rejected card can still stage a move", __LINE__);
+    rejected.pointer_card("up", "left", 50, 309, 0);
+    expect(rejected_actions.recorded.size() == 1
+               && same_argv(rejected_actions.recorded[0], {"/usr/local/bin/up-desk", "commit", "place eDP-1 c"}),
+           "keep on a rejected card still commits the staged place", __LINE__);
+    expect_str(rejected.global_string("shown"), "eDP-1 separate 1 w extend",
+               "keep after a rejection paints the snapshot cell", __LINE__);
+    expect(rejected.global_string("notice").find("eDP-1 cannot fit in c") != std::string::npos,
+           "the rejection line stays under the grid", __LINE__);
+    rejected.draw_card();
+
+    ActionRunner revert_actions;
+    revert_actions.hook = ignore_spawn;
+    JsRealm revert("monitors", "monitors");
+    revert.bind_actions(&revert_actions, "/tmp");
+    bind_theme(revert,
+               "{\"outputs\":["
+               "{\"name\":\"eDP-1\",\"primary\":true,\"mode\":\"1920x1080\",\"width\":1920,\"height\":1080,"
+               "\"x\":0,\"y\":0,\"scale\":\"1\",\"cell\":\"c\"},"
+               "{\"name\":\"HDMI-1\",\"primary\":false,\"mode\":\"1920x1080\",\"width\":1920,\"height\":1080,"
+               "\"x\":1920,\"y\":0,\"scale\":\"1\",\"cell\":\"e\"}]}",
+               "");
+    expect(revert.start(source, "main.js", {}) == JsStart::Ready, "revert card loads", __LINE__);
+    expect(!revert.begin_card().closed, "revert card opens", __LINE__);
+    revert.note_opened();
+    revert.show_card();
+    revert.pointer_card("up", "left", 88, 123, 0);
+    expect(revert_actions.recorded.empty(), "a staged place waits before revert", __LINE__);
+    expect_str(revert.global_string("shown"), "eDP-1 separate 1 w extend",
+               "a staged place shows Keep and Revert", __LINE__);
+    revert.pointer_card("up", "left", 280, 305, 0);
+    expect(revert_actions.recorded.size() == 1
+               && same_argv(revert_actions.recorded[0], {"/usr/local/bin/up-desk", "revert"}),
+           "revert records one spawn of the desk tool", __LINE__);
+    expect_str(revert.global_string("shown"), "eDP-1 separate 1 c extend",
+               "revert paints the snapshot cell again", __LINE__);
+    revert.pointer_card("up", "left", 280, 305, 0);
+    expect(revert_actions.recorded.size() == 1, "revert clears the staged layout", __LINE__);
+    revert.draw_card();
 }
 
 void check_bluetooth_card()
@@ -1012,15 +1138,19 @@ void check_monitors_keys()
     expect(!realm.begin_card().closed, "monitors keyboard card opens", __LINE__);
     realm.note_opened();
     realm.show_card();
-    realm.pointer_card("down", "left", 40, 50, 0);
-    realm.pointer_card("up", "right", 40, 50, 0);
+    realm.pointer_card("down", "left", 40, 8, 0);
+    realm.pointer_card("up", "right", 40, 8, 0);
     expect(actions.recorded.empty(), "only a left click release changes the primary output", __LINE__);
-    realm.key_card("Return");
+    realm.pointer_card("up", "left", 126, 235, 0);
     expect(actions.recorded.size() == 1
                && same_argv(actions.recorded[0], {"xrandr", "--output", "eDP-1", "--scale", "0.8x0.8"}),
+           "the 125% chip sets the selected output", __LINE__);
+    realm.key_card("Return");
+    expect(actions.recorded.size() == 2
+               && same_argv(actions.recorded[1], {"xrandr", "--output", "eDP-1", "--scale", "0.8x0.8"}),
            "return sets 125% on the selected output", __LINE__);
     realm.key_card("Escape");
-    expect(actions.recorded.size() == 2 && same_argv(actions.recorded[1], {"internal", "open-plugin", "menu"}),
+    expect(actions.recorded.size() == 3 && same_argv(actions.recorded[2], {"internal", "open-plugin", "menu"}),
            "escape leaves the monitors card", __LINE__);
 }
 
@@ -1134,6 +1264,55 @@ void check_screen_scale_and_counts()
            "a doubled interface is scale 2", __LINE__);
     expect(json.find("\"name\":\"HDMI-1\"") != std::string::npos && json.find("\"scale\":\"1\"") != std::string::npos,
            "an unscaled screen is scale 1", __LINE__);
+    const std::string off_query =
+        "HDMI-1 connected primary 1920x1080+0+0 (normal left inverted right x axis y axis) 510mm x 290mm\n"
+        "eDP-1 connected (normal left inverted right x axis y axis)\n";
+    const std::string off_json = screens_json(parse_screens(off_query));
+    expect(off_json.find("\"name\":\"eDP-1\"") != std::string::npos
+               && off_json.find("\"enabled\":false") != std::string::npos,
+           "a connected screen with no mode stays listed and off", __LINE__);
+    const std::string west_query =
+        "HDMI-1 connected primary 1920x1080+0+0 (normal left inverted right x axis y axis) 510mm x 290mm\n"
+        "eDP-1 connected 1920x1080-1920+0 (normal left inverted right x axis y axis) 300mm x 170mm\n";
+    const std::string west_json = screens_json(parse_screens(west_query));
+    expect(west_json.find("\"name\":\"eDP-1\"") != std::string::npos, "a west screen stays listed", __LINE__);
+    expect(west_json.find("\"x\":-1920") != std::string::npos, "a west screen keeps a negative x", __LINE__);
+    expect(west_json.find("\"x\":1920") == std::string::npos, "a west screen does not store the unsigned x digits",
+           __LINE__);
+    const std::string north_query =
+        "HDMI-1 connected primary 1920x1080+0+0 (normal left inverted right x axis y axis) 510mm x 290mm\n"
+        "eDP-1 connected 1920x1080+0-1080 (normal left inverted right x axis y axis) 300mm x 170mm\n";
+    const std::string north_json = screens_json(parse_screens(north_query));
+    expect(north_json.find("\"name\":\"eDP-1\"") != std::string::npos, "a north screen stays listed", __LINE__);
+    expect(north_json.find("\"y\":-1080") != std::string::npos, "a north screen keeps a negative y", __LINE__);
+    expect(north_json.find("\"y\":1080") == std::string::npos, "a north screen does not store the unsigned y digits",
+           __LINE__);
+    const std::string off_attached = attach_desk(off_json, "/unused");
+    expect(off_attached.find("\"split\":[10]") != std::string::npos
+               && off_attached.find("\"split\":[10,") == std::string::npos,
+           "one screen on keeps a pool of 10", __LINE__);
+    {
+        std::ofstream cells(dir + "/up/desk-cells");
+        cells << "eDP-1 e off\n";
+    }
+    expect(attach_desk(off_json, "/unused").find("\"cell\":\"e\"") != std::string::npos,
+           "a saved cell is attached to the screen", __LINE__);
+    {
+        std::ofstream place_error(dir + "/up/desk-place-error");
+        place_error << "eDP-1 cannot fit in c\n";
+    }
+    expect(attach_desk(off_json, "/unused").find("eDP-1 cannot fit in c") != std::string::npos,
+           "a place rejection is attached to the screens snapshot", __LINE__);
+    const std::string mirror_json =
+        "{\"outputs\":["
+        "{\"name\":\"Virtual-1\",\"primary\":true,\"enabled\":true,\"width\":1280,\"height\":800,\"x\":0,\"y\":0},"
+        "{\"name\":\"Virtual-2\",\"primary\":false,\"enabled\":true,\"width\":1280,\"height\":800,\"x\":0,\"y\":0},"
+        "{\"name\":\"Virtual-3\",\"primary\":false,\"enabled\":true,\"width\":1280,\"height\":800,\"x\":0,\"y\":0}"
+        "]}";
+    const std::string mirror_attached = attach_desk(mirror_json, "/unused");
+    expect(mirror_attached.find("\"split\":[10]") != std::string::npos
+               && mirror_attached.find("\"split\":[10,") == std::string::npos,
+           "mirrored screens share one pool of 10", __LINE__);
     if (had)
         setenv("XDG_CONFIG_HOME", previous.c_str(), 1);
     else
@@ -1162,12 +1341,12 @@ void check_monitor_current_settings()
     expect(!realm.begin_card().closed, "current monitor card opens", __LINE__);
     realm.note_opened();
     realm.show_card();
-    expect_str(realm.global_string("shown"), "eDP-1 separate 1 left extend",
+    expect_str(realm.global_string("shown"), "eDP-1 separate 1 w extend",
                "the primary screen shows its current layout", __LINE__);
-    realm.pointer_card("up", "left", 250, 50, 0);
-    expect_str(realm.global_string("shown"), "HDMI-1 separate 2 right extend",
+    realm.pointer_card("up", "left", 392, 123, 0);
+    expect_str(realm.global_string("shown"), "HDMI-1 separate 2 e extend",
                "the other screen shows its own scale, side, and role", __LINE__);
-    realm.pointer_card("up", "left", 278, 122, 0);
+    realm.pointer_card("up", "left", 278, 235, 0);
     expect(!actions.recorded.empty()
                && same_argv(actions.recorded.back(), {"xrandr", "--output", "HDMI-1", "--scale", "0.5x0.5"}),
            "the highlighted scale belongs to the selected screen", __LINE__);
@@ -1193,25 +1372,24 @@ void check_display_scale_card()
     expect(!card.closed, "monitors card opens with a primary output", __LINE__);
     realm.note_opened();
     realm.show_card();
-    realm.pointer_card("up", "left", 126, 122, 0);
+    realm.pointer_card("up", "left", 126, 235, 0);
     expect(actions.recorded.size() == 1, "125% runs one command", __LINE__);
     if (!actions.recorded.empty()) {
         expect(same_argv(actions.recorded[0], {"xrandr", "--output", "HDMI-1", "--scale", "0.8x0.8"}),
                "125% enlarges the primary output", __LINE__);
     }
-    realm.pointer_card("up", "left", 126, 86, 0);
+    realm.pointer_card("up", "left", 126, 277, 0);
     expect(actions.recorded.size() == 2 && same_argv(actions.recorded[1], {"/usr/local/bin/up-desk", "mode", "separate"}),
            "separate is sent when the chip is chosen", __LINE__);
-    realm.pointer_card("up", "left", 354, 86, 0);
+    realm.pointer_card("up", "left", 354, 277, 0);
     expect(actions.recorded.size() == 3 && same_argv(actions.recorded[2], {"/usr/local/bin/up-desk", "mode", "single"}),
            "single is sent when the chip is chosen", __LINE__);
-    realm.pointer_card("up", "left", 392, 194, 0);
-    realm.pointer_card("up", "left", 48, 230, 0);
-    expect(actions.recorded.size() == 3, "place, role, and the old count row wait", __LINE__);
-    realm.pointer_card("up", "left", 20, 266, 0);
+    realm.pointer_card("up", "left", 354, 53, 0);
+    expect(actions.recorded.size() == 3, "mirror waits for keep", __LINE__);
+    realm.pointer_card("up", "left", 50, 305, 0);
     expect(actions.recorded.size() == 4
-               && same_argv(actions.recorded[3], {"/usr/local/bin/up-desk", "commit", "role single HDMI-1"}),
-           "keep applies this screen without a workspace count", __LINE__);
+               && same_argv(actions.recorded[3], {"/usr/local/bin/up-desk", "commit", "role mirror HDMI-1"}),
+           "keep applies mirror without a workspace count", __LINE__);
     JsRealm empty("monitors", "monitors");
     ActionRunner quiet;
     quiet.hook = ignore_spawn;
