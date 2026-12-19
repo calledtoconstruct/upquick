@@ -1126,11 +1126,11 @@ ShellRequest shell_request(const std::string &action, const std::string &detail,
             return unbound_request();
         if (side != "left" && side != "right" && side != "above" && side != "below")
             return unbound_request();
-        return spawn_request({"up-desk", "place", output, side});
+        return spawn_request({"/usr/local/bin/up-desk", "place", output, side});
     }
     if (action == "monitor-role") {
         if (detail == "extend")
-            return spawn_request({"up-desk", "role", "extend"});
+            return spawn_request({"/usr/local/bin/up-desk", "role", "extend"});
         const auto split = detail.find(' ');
         if (split == std::string::npos || split == 0 || split + 1 >= detail.size())
             return unbound_request();
@@ -1138,24 +1138,24 @@ ShellRequest shell_request(const std::string &action, const std::string &detail,
         const std::string output = detail.substr(split + 1);
         if ((verb != "mirror" && verb != "single") || !screen_name_ok(output))
             return unbound_request();
-        return spawn_request({"up-desk", "role", verb, output});
+        return spawn_request({"/usr/local/bin/up-desk", "role", verb, output});
     }
     if (action == "workspace-mode") {
         if (detail != "separate" && detail != "single")
             return unbound_request();
-        return spawn_request({"up-desk", "mode", detail});
+        return spawn_request({"/usr/local/bin/up-desk", "mode", detail});
     }
     if (action == "workspace-count")
         return unbound_request();
     if (action == "monitor-keep") {
         if (detail.empty())
-            return spawn_request({"up-desk", "keep"});
+            return spawn_request({"/usr/local/bin/up-desk", "keep"});
         if (!commit_plan_ok(detail))
             return unbound_request();
-        return spawn_request({"up-desk", "commit", detail});
+        return spawn_request({"/usr/local/bin/up-desk", "commit", detail});
     }
     if (action == "monitor-revert")
-        return spawn_request({"up-desk", "revert"});
+        return spawn_request({"/usr/local/bin/up-desk", "revert"});
     if (action == "idle-lock")
         return spawn_request({"up-idle-lock"});
     if (action == "ready-sound")

@@ -774,13 +774,13 @@ void check_hardware_requests()
     const ShellRequest bad_factor = shell_request("display-scale", "eDP-1 1.5", "/tmp", "/up", "");
     expect(bad_factor.kind == RequestKind::Unbound, "an unknown factor does not scale", __LINE__);
     const ShellRequest place = shell_request("monitor-place", "HDMI-1 left", "/tmp", "/up", "");
-    expect(same_argv(place.argv, {"up-desk", "place", "HDMI-1", "left"}), "place spawns the desk tool", __LINE__);
+    expect(same_argv(place.argv, {"/usr/local/bin/up-desk", "place", "HDMI-1", "left"}), "place spawns the desk tool", __LINE__);
     const ShellRequest mode = shell_request("workspace-mode", "separate", "/tmp", "/up", "");
-    expect(same_argv(mode.argv, {"up-desk", "mode", "separate"}), "separate is a desk mode", __LINE__);
+    expect(same_argv(mode.argv, {"/usr/local/bin/up-desk", "mode", "separate"}), "separate is a desk mode", __LINE__);
     const ShellRequest old_mode = shell_request("workspace-mode", "each", "/tmp", "/up", "");
     expect(old_mode.kind == RequestKind::Unbound, "each screen is no longer a mode", __LINE__);
     const ShellRequest single = shell_request("workspace-mode", "single", "/tmp", "/up", "");
-    expect(same_argv(single.argv, {"up-desk", "mode", "single"}), "single is a desk mode", __LINE__);
+    expect(same_argv(single.argv, {"/usr/local/bin/up-desk", "mode", "single"}), "single is a desk mode", __LINE__);
     const ShellRequest together = shell_request("workspace-mode", "together", "/tmp", "/up", "");
     expect(together.kind == RequestKind::Unbound, "together is no longer a mode", __LINE__);
     const ShellRequest listed = shell_request("workspace-mode", "list", "/tmp", "/up", "");
@@ -788,17 +788,17 @@ void check_hardware_requests()
     const ShellRequest bad_mode = shell_request("workspace-mode", "sideways", "/tmp", "/up", "");
     expect(bad_mode.kind == RequestKind::Unbound, "an unknown desk mode is rejected", __LINE__);
     const ShellRequest mirror = shell_request("monitor-role", "mirror HDMI-1", "/tmp", "/up", "");
-    expect(same_argv(mirror.argv, {"up-desk", "role", "mirror", "HDMI-1"}), "mirror spawns the desk tool",
+    expect(same_argv(mirror.argv, {"/usr/local/bin/up-desk", "role", "mirror", "HDMI-1"}), "mirror spawns the desk tool",
            __LINE__);
     const ShellRequest extend = shell_request("monitor-role", "extend", "/tmp", "/up", "");
-    expect(same_argv(extend.argv, {"up-desk", "role", "extend"}), "extend spawns the desk tool", __LINE__);
+    expect(same_argv(extend.argv, {"/usr/local/bin/up-desk", "role", "extend"}), "extend spawns the desk tool", __LINE__);
     const ShellRequest kept = shell_request("monitor-keep", "", "/tmp", "/up", "");
-    expect(same_argv(kept.argv, {"up-desk", "keep"}), "keep with no plan reloads the desktop", __LINE__);
+    expect(same_argv(kept.argv, {"/usr/local/bin/up-desk", "keep"}), "keep with no plan reloads the desktop", __LINE__);
     const ShellRequest commit = shell_request("monitor-keep", "mode separate place HDMI-1 right", "/tmp", "/up", "");
-    expect(same_argv(commit.argv, {"up-desk", "commit", "mode separate place HDMI-1 right"}),
+    expect(same_argv(commit.argv, {"/usr/local/bin/up-desk", "commit", "mode separate place HDMI-1 right"}),
            "keep with a plan commits that layout", __LINE__);
     const ShellRequest single_plan = shell_request("monitor-keep", "mode single", "/tmp", "/up", "");
-    expect(same_argv(single_plan.argv, {"up-desk", "commit", "mode single"}), "single stays a plan", __LINE__);
+    expect(same_argv(single_plan.argv, {"/usr/local/bin/up-desk", "commit", "mode single"}), "single stays a plan", __LINE__);
     const ShellRequest old_plan = shell_request("monitor-keep", "mode each", "/tmp", "/up", "");
     expect(old_plan.kind == RequestKind::Unbound, "each screen is no longer a plan", __LINE__);
     const ShellRequest bad_plan = shell_request("monitor-keep", "mode sideways", "/tmp", "/up", "");
@@ -846,7 +846,7 @@ void check_monitors_card()
     expect(actions.recorded.size() == 1, "left waits for keep", __LINE__);
     realm.pointer_card("up", "left", 20, 266, 0);
     expect(actions.recorded.size() == 2
-               && same_argv(actions.recorded[1], {"up-desk", "commit", "place eDP-1 left"}),
+               && same_argv(actions.recorded[1], {"/usr/local/bin/up-desk", "commit", "place eDP-1 left"}),
            "keep places the selected output", __LINE__);
     const std::size_t before = actions.recorded.size();
     realm.pointer_card("up", "left", 40, 8, 0);
@@ -1199,17 +1199,17 @@ void check_display_scale_card()
                "125% enlarges the primary output", __LINE__);
     }
     realm.pointer_card("up", "left", 126, 86, 0);
-    expect(actions.recorded.size() == 2 && same_argv(actions.recorded[1], {"up-desk", "mode", "separate"}),
+    expect(actions.recorded.size() == 2 && same_argv(actions.recorded[1], {"/usr/local/bin/up-desk", "mode", "separate"}),
            "separate is sent when the chip is chosen", __LINE__);
     realm.pointer_card("up", "left", 354, 86, 0);
-    expect(actions.recorded.size() == 3 && same_argv(actions.recorded[2], {"up-desk", "mode", "single"}),
+    expect(actions.recorded.size() == 3 && same_argv(actions.recorded[2], {"/usr/local/bin/up-desk", "mode", "single"}),
            "single is sent when the chip is chosen", __LINE__);
     realm.pointer_card("up", "left", 392, 194, 0);
     realm.pointer_card("up", "left", 48, 230, 0);
     expect(actions.recorded.size() == 3, "place, role, and the old count row wait", __LINE__);
     realm.pointer_card("up", "left", 20, 266, 0);
     expect(actions.recorded.size() == 4
-               && same_argv(actions.recorded[3], {"up-desk", "commit", "role single HDMI-1"}),
+               && same_argv(actions.recorded[3], {"/usr/local/bin/up-desk", "commit", "role single HDMI-1"}),
            "keep applies this screen without a workspace count", __LINE__);
     JsRealm empty("monitors", "monitors");
     ActionRunner quiet;
