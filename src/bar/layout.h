@@ -127,6 +127,38 @@ enum class WorkspacePress { Show, Edit, Naming };
 // Edit when the gesture matches and the bar is not already editing.
 // Naming when it is already editing. Show is an ordinary click.
 WorkspacePress workspace_press_result(bool editing, bool gesture);
+
+// None is a normal chip. Editing is every other chip while names can change.
+// Naming is the chip that currently has the keyboard.
+enum class DeskChipFrame { None, Editing, Naming };
+
+// Naming wins, including before the other bars have seen the editing file.
+inline DeskChipFrame desk_chip_frame(bool editing, bool naming)
+{
+    if (naming)
+        return DeskChipFrame::Naming;
+    if (editing)
+        return DeskChipFrame::Editing;
+    return DeskChipFrame::None;
+}
+
+// One filled rectangle. The bar paints these on top of a workspace chip.
+struct DeskPaintRect {
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+};
+
+// Editing is a 2px underline. Naming is a 2px inset box plus a caret after the text.
+// text_width is the painted label width. The caret stays inside the chip.
+std::vector<DeskPaintRect> desk_chip_marks(DeskChipFrame frame, int x, int width, int height, int text_width);
+
+// Accent on an empty chip. The bar background on a filled chip, so the mark stays visible.
+inline std::string desk_mark_color(bool filled, const std::string &accent, const std::string &background)
+{
+    return filled ? background : accent;
+}
 // True when the screens snapshot contains "editing": true.
 bool desk_editing_from_screens(const std::string &screens);
 // The output named on the second line of desk-editing. Empty when that line is missing.

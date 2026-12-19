@@ -1190,6 +1190,42 @@ void check_desk_edit_owner()
     expect_str(desk_edit_owner("1"), "", "a missing second line has no owner", __LINE__);
 }
 
+void check_desk_chip_frame()
+{
+    expect(desk_chip_frame(false, false) == DeskChipFrame::None, "a normal chip has no edit mark", __LINE__);
+    expect(desk_chip_frame(true, false) == DeskChipFrame::Editing,
+           "edit mode marks a chip that is not being named", __LINE__);
+    expect(desk_chip_frame(true, true) == DeskChipFrame::Naming,
+           "the chip being named is an edit box", __LINE__);
+    expect(desk_chip_frame(false, true) == DeskChipFrame::Naming,
+           "naming wins before the other bars see the file", __LINE__);
+}
+
+bool mark_is(const DeskPaintRect &mark, int x, int y, int width, int height)
+{
+    return mark.x == x && mark.y == y && mark.width == width && mark.height == height;
+}
+
+void check_desk_chip_marks()
+{
+    expect(desk_chip_marks(DeskChipFrame::None, 10, 48, 32, 16).empty(),
+           "a normal chip draws no edit mark", __LINE__);
+    const std::vector<DeskPaintRect> line = desk_chip_marks(DeskChipFrame::Editing, 10, 48, 32, 16);
+    expect(line.size() == 1 && mark_is(line[0], 10, 30, 48, 2), "edit mode underlines the bottom of the chip",
+           __LINE__);
+    const std::vector<DeskPaintRect> box = desk_chip_marks(DeskChipFrame::Naming, 10, 48, 32, 16);
+    expect(box.size() == 5 && mark_is(box[0], 11, 1, 46, 2) && mark_is(box[1], 11, 29, 46, 2)
+               && mark_is(box[2], 11, 1, 2, 30) && mark_is(box[3], 55, 1, 2, 30) && mark_is(box[4], 44, 6, 2, 20),
+           "the named chip is an inset box with a caret after the text", __LINE__);
+    const std::vector<DeskPaintRect> wide = desk_chip_marks(DeskChipFrame::Naming, 0, 20, 32, 40);
+    expect(wide.size() == 5 && mark_is(wide[4], 16, 6, 2, 20),
+           "a caret stays inside a chip whose text is wider than the chip", __LINE__);
+    expect_str(desk_mark_color(false, "#89b4fa", "#1e1e2e"), "#89b4fa",
+               "an empty chip marks itself in the accent", __LINE__);
+    expect_str(desk_mark_color(true, "#89b4fa", "#1e1e2e"), "#1e1e2e",
+               "a filled chip marks itself in the bar background", __LINE__);
+}
+
 } // namespace
 
 int main()
@@ -1208,6 +1244,8 @@ int main()
     check_desk_edit();
     check_desk_name_enter();
     check_desk_edit_owner();
+    check_desk_chip_frame();
+    check_desk_chip_marks();
     check_absent_hardware();
     if (g_failures != 0) {
         std::fprintf(stderr, "upquick: row_test %d failed\n", g_failures);

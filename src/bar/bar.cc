@@ -254,6 +254,19 @@ void UpQuickBar::paintEvent(QPaintEvent *)
             painter.setFont(text_font);
             painter.setPen(color_from(module.text_color, chip ? background : foreground));
             painter.drawText(QRect(x, 0, width, height()), Qt::AlignCenter, text);
+            if (module.id == "workspace") {
+                const int station =
+                    module.workspace_index >= 1 ? ((module.workspace_index - 1) % 10) + 1 : 0;
+                const bool naming = keyboard_edit_ && station >= 1 && station == selected_station_;
+                const DeskChipFrame frame = desk_chip_frame(row_.desk_editing || keyboard_edit_, naming);
+                const QColor mark =
+                    color_from(desk_mark_color(chip, row_.accent, row_.background), accent);
+                const int text_width = text_fm.horizontalAdvance(text);
+                for (const DeskPaintRect &piece : desk_chip_marks(frame, x, width, height(), text_width)) {
+                    if (piece.width > 0 && piece.height > 0)
+                        painter.fillRect(QRect(piece.x, piece.y, piece.width, piece.height), mark);
+                }
+            }
             hits_.push_back(Hit{QRect(start, 0, width, height()), module});
             return x + width;
         }

@@ -446,6 +446,54 @@ DeskPlace desk_place_for_screen(const std::string &screens, const std::string &s
     return place;
 }
 
+std::vector<DeskPaintRect> desk_chip_marks(DeskChipFrame frame, int x, int width, int height, int text_width)
+{
+    std::vector<DeskPaintRect> marks;
+    if (frame == DeskChipFrame::None || width < 6 || height < 6)
+        return marks;
+    if (frame == DeskChipFrame::Editing) {
+        DeskPaintRect line;
+        line.x = x;
+        line.y = height - 2;
+        line.width = width;
+        line.height = 2;
+        marks.push_back(line);
+        return marks;
+    }
+    DeskPaintRect top;
+    top.x = x + 1;
+    top.y = 1;
+    top.width = width - 2;
+    top.height = 2;
+    DeskPaintRect bottom = top;
+    bottom.y = height - 3;
+    DeskPaintRect left;
+    left.x = x + 1;
+    left.y = 1;
+    left.width = 2;
+    left.height = height - 2;
+    DeskPaintRect right = left;
+    right.x = x + width - 3;
+    marks.push_back(top);
+    marks.push_back(bottom);
+    marks.push_back(left);
+    marks.push_back(right);
+    int caret_x = x + (width - text_width) / 2 + text_width + 2;
+    const int min_x = x + 4;
+    const int max_x = x + width - 4;
+    if (caret_x < min_x)
+        caret_x = min_x;
+    if (caret_x > max_x)
+        caret_x = max_x;
+    DeskPaintRect caret;
+    caret.x = caret_x;
+    caret.y = 6;
+    caret.width = 2;
+    caret.height = height - 12;
+    marks.push_back(caret);
+    return marks;
+}
+
 std::string desk_edit_owner(const std::string &file)
 {
     const std::size_t nl = file.find('\n');
