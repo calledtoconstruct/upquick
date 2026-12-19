@@ -32,12 +32,28 @@ std::string passwd_home();
 // and output is non-empty. The number has no leading zeros.
 std::vector<std::string> workspace_show_argv(const std::string &output, int index);
 
-// /usr/local/bin/up-desk name STATION TEXT. Station is 1 through 9.
-// Empty text, after trim, omits TEXT. A station outside 1 through 9, or text
-// outside the name rule, is an empty argv.
-std::vector<std::string> workspace_name_argv(int station, const std::string &text);
+// One monitor has 10 workspaces. Two or more share 20. None has 0.
+inline int desk_pool(int outputs)
+{
+    if (outputs <= 0)
+        return 0;
+    if (outputs == 1)
+        return 10;
+    return 20;
+}
 
-// /usr/local/bin/up-desk split COUNTS. Empty when a count is below 1 or the sum is not 9.
+// A name is stored on the i3 workspace number. The pool is 1 through 20.
+inline bool desk_name_index_ok(int index)
+{
+    return index >= 1 && index <= 20;
+}
+
+// /usr/local/bin/up-desk name INDEX TEXT.
+// Empty text, after trim, omits TEXT. An index that is not a workspace number,
+// or text outside the name rule, is an empty argv.
+std::vector<std::string> workspace_name_argv(int index, const std::string &text);
+
+// /usr/local/bin/up-desk split COUNTS. Empty when a count is below 1 or the sum is not the pool.
 std::vector<std::string> workspace_split_argv(const std::vector<int> &counts);
 
 enum class CommandKind { Unknown, Unbound, Spawn, Internal };

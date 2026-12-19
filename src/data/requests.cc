@@ -874,7 +874,7 @@ std::vector<std::string> desk_output_names(const std::string &screens)
     return primary;
 }
 
-// A saved line is used only when it has one count per output, each at least 1, summing to 9.
+// A saved line is used only when it has one count per output, each at least 1, summing to the pool.
 std::vector<int> saved_desk_split(const std::string &folder, int outputs)
 {
     std::vector<int> counts;
@@ -900,7 +900,7 @@ std::vector<int> saved_desk_split(const std::string &folder, int outputs)
                 break;
             }
             value = value * 10 + (digit - '0');
-            if (value > 9) {
+            if (value > 20) {
                 digits = false;
                 break;
             }
@@ -925,19 +925,25 @@ std::vector<int> saved_desk_split(const std::string &folder, int outputs)
             return {};
         sum += value;
     }
-    if (sum != 9)
+    if (sum != desk_pool(outputs))
         return {};
     return counts;
 }
 
-// Base is 9 / n. The first 9 % n outputs get one extra. Two outputs are 5 then 4.
+// One monitor gets 10. Two or more divide 20. The first remainder outputs get one extra.
 std::vector<int> even_desk_split(int outputs)
 {
     std::vector<int> counts;
     if (outputs <= 0)
         return counts;
-    const int base = 9 / outputs;
-    const int extra = 9 % outputs;
+    const int pool = desk_pool(outputs);
+    if (outputs > pool) {
+        for (int i = 0; i < outputs; ++i)
+            counts.push_back(i < pool ? 1 : 0);
+        return counts;
+    }
+    const int base = pool / outputs;
+    const int extra = pool % outputs;
     for (int i = 0; i < outputs; ++i)
         counts.push_back(i < extra ? base + 1 : base);
     return counts;
@@ -945,8 +951,8 @@ std::vector<int> even_desk_split(int outputs)
 
 std::string desk_names_json(const std::string &folder)
 {
-    std::string names[9];
-    bool have[9] = {};
+    std::string names[100];
+    bool have[100] = {};
     if (!folder.empty()) {
         const std::string text = read_file(folder + "/desk-names", 8192);
         std::string line;
@@ -958,25 +964,38 @@ std::string desk_names_json(const std::string &folder)
             }
             const std::string row = trim_copy(line);
             line.clear();
-            if (row.size() < 3 || row[0] < '1' || row[0] > '9' || row[1] != ' ')
+            const std::size_t space = row.find(' ');
+            if (space == std::string::npos || space == 0 || space > 2)
                 continue;
-            const std::string label = trim_copy(row.substr(2));
+            const std::string key = row.substr(0, space);
+            int index = 0;
+            bool digits = true;
+            for (char c : key) {
+                if (c < '0' || c > '9') {
+                    digits = false;
+                    break;
+                }
+                index = index * 10 + (c - '0');
+            }
+            if (!digits || std::to_string(index) != key || !desk_name_index_ok(index))
+                continue;
+            const std::string label = trim_copy(row.substr(space + 1));
             if (!desk_name_text_ok(label))
                 continue;
-            names[row[0] - '1'] = label;
-            have[row[0] - '1'] = true;
+            names[index] = label;
+            have[index] = true;
         }
     }
     std::string json = "{";
     bool first = true;
-    for (int i = 0; i < 9; ++i) {
+    for (int i = 1; i <= 99; ++i) {
         if (!have[i])
             continue;
         if (!first)
             json += ',';
         first = false;
         json += '"';
-        json.push_back(static_cast<char>('1' + i));
+        json += std::to_string(i);
         json += "\":\"";
         json += json_escape(names[i]);
         json += '"';

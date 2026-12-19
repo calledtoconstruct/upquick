@@ -64,6 +64,8 @@ private:
     void update_divider_drag(const QPoint &point, bool commit);
     int divider_left_at(const QPoint &point) const;
     void apply_desk_pointer(const QPoint &point);
+    void sync_caret();
+    int caret_elapsed_ms() const;
 
     DockAtoms atoms_{};
     bool atoms_ready_ = false;
@@ -82,6 +84,10 @@ private:
     std::vector<Hit> hits_;
 
     QTimer *gesture_timer_ = nullptr;
+    QTimer *caret_timer_ = nullptr;
+    bool caret_timing_ = false;
+    int caret_period_ms_ = 1000;
+    std::chrono::steady_clock::time_point caret_started_{};
     bool timer_holds_ = false;
     bool mouse_held_ = false;
     struct ChipGesture {
@@ -102,6 +108,7 @@ private:
     bool desk_grabbed_ = false;
     bool grab_failed_logged_ = false;
     int selected_station_ = 0;
+    int selected_index_ = 0;
     std::string draft_;
     bool divider_drag_ = false;
     int divider_index_ = 0;

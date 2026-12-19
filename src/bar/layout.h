@@ -43,8 +43,12 @@ struct BarRow {
     int height = kBarHeightPx;
     // True while desk-editing contains 1. Scroll does nothing, and a chip click names.
     bool desk_editing = false;
-    // Stations 1 through 9. Index 0 is unused. Selecting a chip seeds the draft from this.
-    std::string desk_names[10];
+    // separate or single. The shown chip number is local in separate and the i3 number in single.
+    std::string desk_mode;
+    // First i3 number on this bar. Separate labels are index - base + 1.
+    int desk_base = 0;
+    // i3 workspace numbers. A name stays on that number in both modes.
+    std::string desk_names[100];
 };
 
 struct BarFacts {
@@ -66,23 +70,23 @@ struct BarFacts {
     std::string screen;
     // separate or single. list paints as single. together, each, empty, and unknown paint as separate.
     std::string desk_mode;
-    // Stations 1 through 9. Index 0 is unused. The same name is used on every screen.
-    std::string desk_names[10];
+    // i3 workspace numbers. A name stays on that number in both modes.
+    std::string desk_names[100];
     // First i3 number for this pinned screen, and how many stations it owns.
     // base 0 keeps the row to workspaces i3 has already created.
     int desk_base = 0;
-    int desk_count = 9;
+    int desk_count = 10;
     // True when the screens snapshot says editing. Single then paints every number.
     bool desk_editing = false;
     // One count per output. Single edit mode draws a divider between these groups.
     std::vector<int> desk_split;
 };
 
-// Primary outputs come first. Separate uses index * 10 + 1 and count 9.
-// Single uses that output's split count, starting after the earlier outputs.
+// Primary outputs come first. Both modes share one pool: 10 on one monitor,
+// 20 when there are two or more, divided across the screens.
 struct DeskPlace {
     int base = 0;
-    int count = 9;
+    int count = 10;
 };
 
 DeskPlace desk_place_for_screen(const std::string &screens, const std::string &screen);
@@ -112,8 +116,47 @@ void desk_name_select(DeskNameDraft *draft, int station, const std::string &save
 // The draft keeps the trimmed text so the chip still shows it.
 std::string desk_name_enter(DeskNameDraft *draft);
 
-// Even split. Base is 9 / n, and the first 9 % n outputs get one extra.
-// A tenth output is 0. Fewer than one output is empty.
+struct DeskEnterAction {
+    bool save = false;
+    bool leave = false;
+};
+
+// A real Enter saves the label and leaves edit mode. A key repeat does neither.
+DeskEnterAction desk_enter_action(bool auto_repeat);
+
+struct DeskTabAction {
+    bool save = false;
+    bool advance = false;
+};
+
+// A real Tab saves the label and moves to the next chip. A key repeat does neither.
+DeskTabAction desk_tab_action(bool auto_repeat);
+
+// Separate prints 1 through this screen's count. Single prints the i3 number.
+// An unpinned separate bar falls back to the block-of-ten digit.
+inline int desk_shown_number(const std::string &mode, int base, int index)
+{
+    if (index < 1)
+        return 0;
+    if (canonical_desk_mode(mode) == "single")
+        return index;
+    if (base >= 1 && index >= base)
+        return index - base + 1;
+    return ((index - 1) % 10) + 1;
+}
+
+// One space on each side. Two spaces ran the chips over the status icons.
+inline int desk_chip_width(int text_width, int space_width)
+{
+    if (text_width < 0)
+        text_width = 0;
+    if (space_width < 1)
+        space_width = 1;
+    return space_width * 2 + text_width;
+}
+
+// Even split of the pool. The first pool % n outputs get one extra.
+// A screen past the pool gets 0. Fewer than one output is empty.
 std::vector<int> equal_split(int outputs);
 // Moves the divider at index. left is the new size of the group on its left.
 // The two groups that share it stay at least 1. Every other group stays put.
@@ -121,6 +164,9 @@ std::vector<int> shift_divider(const std::vector<int> &counts, int index, int le
 // A second press at or under 400ms on the same chip, or one press held at least 500ms.
 // Either one has to stay on that chip. A drag is not a hold.
 bool gesture_enters_edit(int presses, int elapsed_ms, bool moved, bool same_chip);
+
+// The next workspace chip after selected_index, wrapping. Dividers are not chips. 0 when there is none.
+int next_desk_workspace(const std::vector<ModuleView> &modules, int selected_index);
 
 enum class WorkspacePress { Show, Edit, Naming };
 
@@ -152,7 +198,22 @@ struct DeskPaintRect {
 
 // Editing is a 2px underline. Naming is a 2px inset box plus a caret after the text.
 // text_width is the painted label width. The caret stays inside the chip.
-std::vector<DeskPaintRect> desk_chip_marks(DeskChipFrame frame, int x, int width, int height, int text_width);
+// caret_on is the blink phase. The box stays while the caret hides.
+std::vector<DeskPaintRect> desk_chip_marks(DeskChipFrame frame, int x, int width, int height, int text_width,
+                                           bool caret_on = true);
+
+// The caret is on for the first half of the flash period, then off, then on again.
+inline bool desk_caret_visible(int elapsed_ms, int period_ms)
+{
+    if (period_ms < 2)
+        return true;
+    const int half = period_ms / 2;
+    if (half < 1)
+        return true;
+    if (elapsed_ms < 0)
+        elapsed_ms = 0;
+    return ((elapsed_ms / half) % 2) == 0;
+}
 
 // Accent on an empty chip. The bar background on a filled chip, so the mark stays visible.
 inline std::string desk_mark_color(bool filled, const std::string &accent, const std::string &background)
@@ -177,8 +238,8 @@ std::string desk_edit_owner(const std::string &file);
 std::vector<int> desk_split_from_screens(const std::string &screens);
 // Blends each channel of color toward the other color. Rounds half up.
 std::string mix_hex(const std::string &color, const std::string &toward, int toward_percent);
-// Copies names for stations 1 through 9 from the screens snapshot. Index 0 stays empty.
-void desk_names_from_screens(const std::string &screens, std::string names[10]);
+// Copies names for workspace numbers 1 through 99 from the screens snapshot.
+void desk_names_from_screens(const std::string &screens, std::string names[100]);
 
 struct ClickResult {
     bool command = false;

@@ -830,21 +830,21 @@ void check_station_row()
         "],\"mode\":\"separate\"}";
     const DeskPlace first = desk_place_for_screen(screens, "Virtual-1");
     expect_int(first.base, 1, "the primary screen owns station 1", __LINE__);
-    expect_int(first.count, 9, "separate lists nine workspaces", __LINE__);
+    expect_int(first.count, 10, "separate lists ten workspaces on the first screen", __LINE__);
     const DeskPlace second = desk_place_for_screen(screens, "Virtual-2");
     expect_int(second.base, 11, "the next screen starts at 11", __LINE__);
-    expect_int(second.count, 9, "the next screen lists nine workspaces", __LINE__);
+    expect_int(second.count, 10, "the next screen lists ten workspaces", __LINE__);
     const std::string listed =
         "{\"outputs\":["
         "{\"name\":\"Virtual-2\",\"primary\":false,\"mode\":\"1280x800\"},"
         "{\"name\":\"Virtual-1\",\"primary\":true,\"mode\":\"1280x800\"}"
-        "],\"mode\":\"single\",\"split\":[5,4]}";
+        "],\"mode\":\"single\",\"split\":[12,8]}";
     const DeskPlace list_first = desk_place_for_screen(listed, "Virtual-1");
     expect_int(list_first.base, 1, "single starts the primary screen at 1", __LINE__);
-    expect_int(list_first.count, 5, "single keeps that screen's split count", __LINE__);
+    expect_int(list_first.count, 12, "single keeps that screen's split count", __LINE__);
     const DeskPlace list_second = desk_place_for_screen(listed, "Virtual-2");
-    expect_int(list_second.base, 6, "single continues after the first screen's count", __LINE__);
-    expect_int(list_second.count, 4, "single gives the rest to the next screen", __LINE__);
+    expect_int(list_second.base, 13, "single continues after the first screen's count", __LINE__);
+    expect_int(list_second.count, 8, "single gives the rest to the next screen", __LINE__);
 
     BarFacts facts;
     facts.theme = default_theme(1);
@@ -969,22 +969,22 @@ void check_screen_workspaces()
         "],\"mode\":\"separate\"}";
     const DeskPlace hdmi = desk_place_for_screen(screens, "HDMI-1");
     expect_int(hdmi.base, 1, "the primary screen starts at 1", __LINE__);
-    expect_int(hdmi.count, 9, "separate lists nine workspaces", __LINE__);
+    expect_int(hdmi.count, 10, "separate lists ten workspaces on the first screen", __LINE__);
     const DeskPlace edp = desk_place_for_screen(screens, "eDP-1");
     expect_int(edp.base, 11, "the next screen starts at 11", __LINE__);
-    expect_int(edp.count, 9, "the next screen also lists nine", __LINE__);
+    expect_int(edp.count, 10, "the next screen also lists ten", __LINE__);
 
     const std::string single_screens =
         "{\"outputs\":["
         "{\"name\":\"eDP-1\",\"primary\":false},"
         "{\"name\":\"HDMI-1\",\"primary\":true}"
-        "],\"mode\":\"single\",\"split\":[5,4]}";
+        "],\"mode\":\"single\",\"split\":[12,8]}";
     const DeskPlace single_hdmi = desk_place_for_screen(single_screens, "HDMI-1");
     expect_int(single_hdmi.base, 1, "single starts the primary screen at 1", __LINE__);
-    expect_int(single_hdmi.count, 5, "the primary screen owns the first split count", __LINE__);
+    expect_int(single_hdmi.count, 12, "the primary screen owns the first split count", __LINE__);
     const DeskPlace single_edp = desk_place_for_screen(single_screens, "eDP-1");
-    expect_int(single_edp.base, 6, "the next screen starts after that count", __LINE__);
-    expect_int(single_edp.count, 4, "the next screen owns the rest", __LINE__);
+    expect_int(single_edp.base, 13, "the next screen starts after that count", __LINE__);
+    expect_int(single_edp.count, 8, "the next screen owns the rest", __LINE__);
 
     expect_str(mix_hex("#cdd6f4", "#1e1e2e", 55), "#6d7187", "empty text is slightly dimmed", __LINE__);
     expect_str(mix_hex("#89b4fa", "#1e1e2e", 30), "#6987bd", "an empty highlight is a quieter accent",
@@ -997,8 +997,8 @@ void check_screen_workspaces()
     facts.screen = "eDP-1";
     facts.desk_mode = "separate";
     facts.desk_base = 11;
-    facts.desk_count = 9;
-    facts.desk_names[3] = "Mail";
+    facts.desk_count = 10;
+    facts.desk_names[13] = "Mail";
     I3Workspace showing;
     showing.name = "13";
     showing.output = "eDP-1";
@@ -1008,8 +1008,20 @@ void check_screen_workspaces()
     facts.i3.workspaces.push_back(showing);
     const BarRow row = build_bar_row(facts);
     const std::vector<std::string> numbers = texts_of(row.left, "workspace");
-    expect(numbers == std::vector<std::string>{"1", "2", "3 Mail", "4", "5", "6", "7", "8", "9"},
-           "separate paints nine named stations", __LINE__);
+    expect(numbers == std::vector<std::string>{"1", "2", "3 Mail", "4", "5", "6", "7", "8", "9", "10"},
+           "separate paints ten stations and keeps workspace 13's name on chip 3", __LINE__);
+
+    BarFacts grouped = facts;
+    grouped.desk_base = 8;
+    grouped.desk_count = 7;
+    grouped.desk_names[13].clear();
+    grouped.i3.workspaces.clear();
+    const BarRow group = build_bar_row(grouped);
+    const std::vector<std::string> group_numbers = texts_of(group.left, "workspace");
+    expect(group_numbers == std::vector<std::string>{"1", "2", "3", "4", "5", "6", "7"},
+           "a middle screen labels its own 1 through 7", __LINE__);
+    expect_int(group.left[1].workspace_index, 8, "that screen's chip 1 is workspace 8", __LINE__);
+    expect_int(group.left[7].workspace_index, 14, "that screen's chip 7 is workspace 14", __LINE__);
     expect_str(row.left[3].text, "3 Mail", "chip 3 is the named station", __LINE__);
     expect_int(row.left[3].workspace_index, 13, "chip 3 is workspace 13", __LINE__);
     expect_str(row.left[3].background, "#89b4fa", "an occupied visible chip keeps the accent", __LINE__);
@@ -1088,11 +1100,14 @@ void check_screen_workspaces()
 
 void check_desk_edit()
 {
-    expect(equal_split(1) == std::vector<int>({9}), "one screen gets all nine", __LINE__);
-    expect(equal_split(2) == std::vector<int>({5, 4}), "two screens start 5 and 4", __LINE__);
-    expect(equal_split(10).size() == 10 && equal_split(10)[0] == 1 && equal_split(10)[8] == 1
-               && equal_split(10)[9] == 0,
-           "a tenth screen gets no workspace", __LINE__);
+    expect(equal_split(1) == std::vector<int>({10}), "one screen gets ten workspaces", __LINE__);
+    expect(equal_split(2) == std::vector<int>({10, 10}), "two screens share twenty", __LINE__);
+    expect(equal_split(3) == std::vector<int>({7, 7, 6}), "three screens divide twenty", __LINE__);
+    expect(equal_split(10).size() == 10 && equal_split(10)[0] == 2 && equal_split(10)[9] == 2,
+           "ten screens each get two", __LINE__);
+    expect(equal_split(21).size() == 21 && equal_split(21)[0] == 1 && equal_split(21)[19] == 1
+               && equal_split(21)[20] == 0,
+           "a screen past twenty gets none", __LINE__);
     expect(shift_divider({5, 4}, 0, 9) == std::vector<int>({8, 1}),
            "a divider cannot empty a monitor", __LINE__);
     expect(shift_divider({3, 3, 3}, 0, 4) == std::vector<int>({4, 2, 3}),
@@ -1107,11 +1122,19 @@ void check_desk_edit()
            "a click while editing selects a name", __LINE__);
     const std::vector<std::string> named = workspace_name_argv(3, "Mail");
     expect(named.size() == 4 && named[2] == "3" && named[3] == "Mail", "a name spawns up-desk name", __LINE__);
+    const std::vector<std::string> other = workspace_name_argv(12, "Code");
+    expect(other.size() == 4 && other[2] == "12" && other[3] == "Code",
+           "the other screen's chip 2 is workspace 12", __LINE__);
+    const std::vector<std::string> ten = workspace_name_argv(10, "Ten");
+    expect(ten.size() == 4 && ten[2] == "10" && ten[3] == "Ten", "workspace 10 keeps its name", __LINE__);
+    expect(workspace_name_argv(21, "Code").empty(), "workspace 21 is not a name", __LINE__);
     expect(workspace_name_argv(3, "Mail/Box").empty(), "a slash is not a name", __LINE__);
     const std::vector<std::string> cleared = workspace_name_argv(3, "   ");
     expect(cleared.size() == 3 && cleared[2] == "3", "empty text omits the name", __LINE__);
-    const std::vector<std::string> split = workspace_split_argv({6, 3});
-    expect(split.size() == 4 && split[2] == "6" && split[3] == "3", "a split spawns up-desk split", __LINE__);
+    const std::vector<std::string> split = workspace_split_argv({12, 8});
+    expect(split.size() == 4 && split[2] == "12" && split[3] == "8", "a split of twenty spawns up-desk split",
+           __LINE__);
+    expect(workspace_split_argv({6, 3}).empty(), "a split of nine is not the pool", __LINE__);
     expect(workspace_split_argv({9, 0}).empty(), "an empty group does not spawn", __LINE__);
 
     BarFacts facts;
@@ -1121,14 +1144,16 @@ void check_desk_edit()
     facts.screen = "HDMI-1";
     facts.desk_mode = "single";
     facts.desk_editing = true;
-    facts.desk_split = {5, 4};
+    facts.desk_split = {10, 10};
     facts.desk_base = 1;
     facts.desk_count = 5;
     facts.desk_names[3] = "Mail";
     const BarRow editing = build_bar_row(facts);
     const std::vector<std::string> numbers = texts_of(editing.left, "workspace");
-    expect(numbers == std::vector<std::string>({"1", "2", "3 Mail", "4", "5", "6", "7", "8", "9"}),
-           "single edit mode paints every number", __LINE__);
+    std::vector<std::string> every;
+    for (int n = 1; n <= 20; ++n)
+        every.push_back(n == 3 ? "3 Mail" : std::to_string(n));
+    expect(numbers == every, "single edit mode paints all twenty numbers", __LINE__);
     int divider_at = -1;
     int divider_index = -1;
     int seen = 0;
@@ -1143,19 +1168,25 @@ void check_desk_edit()
         }
     }
     expect_int(dividers, 1, "single edit mode paints one divider for two groups", __LINE__);
-    expect_int(divider_at, 5, "the divider sits between 5 and 6", __LINE__);
+    expect_int(divider_at, 10, "the divider sits between 10 and 11", __LINE__);
     expect_int(divider_index, 0, "the first divider is index 0", __LINE__);
+    expect(editing.right.empty(), "edit mode hides the status chips", __LINE__);
 
     facts.desk_mode = "separate";
     facts.desk_editing = true;
     facts.desk_base = 11;
-    facts.desk_count = 9;
+    facts.desk_count = 10;
     facts.desk_split.clear();
     const BarRow separate = build_bar_row(facts);
     const std::vector<std::string> own = texts_of(separate.left, "workspace");
-    expect(own.size() == 9, "separate edit mode keeps nine chips", __LINE__);
-    expect(own.size() == 9 && own[2] == "3 Mail", "separate edit mode keeps that screen's name", __LINE__);
+    expect(own.size() == 10, "separate edit mode keeps this screen's ten chips", __LINE__);
+    expect(own.size() == 10 && own[2] == "3", "separate edit mode does not reuse workspace 3's name", __LINE__);
+    expect(own.size() == 10 && own[9] == "10", "the tenth chip is labeled 10", __LINE__);
     expect(find_id(separate.left, "desk-divider") == nullptr, "separate edit mode has no divider", __LINE__);
+    expect(separate.right.empty(), "separate edit mode hides the status chips", __LINE__);
+    facts.desk_editing = false;
+    const BarRow restored = build_bar_row(facts);
+    expect(find_id(restored.right, "cpu") != nullptr, "leaving edit mode brings the status chips back", __LINE__);
 }
 
 void check_desk_name_enter()
@@ -1180,6 +1211,45 @@ void check_desk_name_enter()
     expect_str(draft.text, "", "an emptied draft stays empty after Enter", __LINE__);
     const std::vector<std::string> wipe = workspace_name_argv(3, cleared);
     expect(wipe.size() == 3 && wipe[2] == "3", "Enter after an emptied draft clears the name", __LINE__);
+
+    const DeskEnterAction held = desk_enter_action(true);
+    expect(!held.save && !held.leave, "a held Enter does not save or leave", __LINE__);
+    const DeskEnterAction pressed = desk_enter_action(false);
+    expect(pressed.save && pressed.leave, "Enter saves the label and leaves edit mode", __LINE__);
+
+    const DeskTabAction tab_held = desk_tab_action(true);
+    expect(!tab_held.save && !tab_held.advance, "a held Tab does not save or move", __LINE__);
+    const DeskTabAction tab = desk_tab_action(false);
+    expect(tab.save && tab.advance, "Tab saves the label and focuses the next chip", __LINE__);
+}
+
+void check_separate_screen_names()
+{
+    BarFacts second;
+    second.theme = default_theme(1);
+    second.i3.available = true;
+    second.i3.mode = "default";
+    second.screen = "HDMI-1";
+    second.desk_mode = "separate";
+    second.desk_base = 11;
+    second.desk_count = 9;
+    second.desk_names[2] = "Mail";
+    second.desk_names[12] = "Code";
+    const std::vector<std::string> there = texts_of(build_bar_row(second).left, "workspace");
+    expect(there.size() == 9 && there[1] == "2 Code",
+           "the other screen's chip 2 keeps the name stored on workspace 12", __LINE__);
+
+    BarFacts first = second;
+    first.screen = "eDP-1";
+    first.desk_base = 1;
+    const std::vector<std::string> here = texts_of(build_bar_row(first).left, "workspace");
+    expect(here.size() == 9 && here[1] == "2 Mail",
+           "this screen's chip 2 keeps the name stored on workspace 2", __LINE__);
+
+    std::string names[100];
+    desk_names_from_screens("{\"names\":{\"2\":\"Mail\",\"12\":\"Code\"}}", names);
+    expect_str(names[2], "Mail", "workspace 2 keeps Mail", __LINE__);
+    expect_str(names[12], "Code", "workspace 12 keeps Code", __LINE__);
 }
 
 void check_desk_edit_owner()
@@ -1208,6 +1278,12 @@ bool mark_is(const DeskPaintRect &mark, int x, int y, int width, int height)
 
 void check_desk_chip_marks()
 {
+    expect(desk_caret_visible(0, 1000), "the caret starts visible", __LINE__);
+    expect(!desk_caret_visible(500, 1000), "the caret hides halfway through the flash", __LINE__);
+    expect(desk_caret_visible(1000, 1000), "the caret comes back after one flash", __LINE__);
+    expect(desk_caret_visible(-20, 1000), "a clock step still starts the caret visible", __LINE__);
+    expect_int(desk_chip_width(8, 7), 22, "a chip keeps one space on each side", __LINE__);
+    expect_int(desk_chip_width(0, 7), 14, "an empty label still has one space on each side", __LINE__);
     expect(desk_chip_marks(DeskChipFrame::None, 10, 48, 32, 16).empty(),
            "a normal chip draws no edit mark", __LINE__);
     const std::vector<DeskPaintRect> line = desk_chip_marks(DeskChipFrame::Editing, 10, 48, 32, 16);
@@ -1217,6 +1293,10 @@ void check_desk_chip_marks()
     expect(box.size() == 5 && mark_is(box[0], 11, 1, 46, 2) && mark_is(box[1], 11, 29, 46, 2)
                && mark_is(box[2], 11, 1, 2, 30) && mark_is(box[3], 55, 1, 2, 30) && mark_is(box[4], 44, 6, 2, 20),
            "the named chip is an inset box with a caret after the text", __LINE__);
+    const std::vector<DeskPaintRect> hidden = desk_chip_marks(DeskChipFrame::Naming, 10, 48, 32, 16, false);
+    expect(hidden.size() == 4 && mark_is(hidden[0], 11, 1, 46, 2) && mark_is(hidden[1], 11, 29, 46, 2)
+               && mark_is(hidden[2], 11, 1, 2, 30) && mark_is(hidden[3], 55, 1, 2, 30),
+           "a blink hides the caret and keeps the box", __LINE__);
     const std::vector<DeskPaintRect> wide = desk_chip_marks(DeskChipFrame::Naming, 0, 20, 32, 40);
     expect(wide.size() == 5 && mark_is(wide[4], 16, 6, 2, 20),
            "a caret stays inside a chip whose text is wider than the chip", __LINE__);
@@ -1236,6 +1316,43 @@ void check_desk_pointer()
            "dragging keeps the drag cursor after the pointer leaves the line", __LINE__);
 }
 
+void check_next_desk_chip()
+{
+    ModuleView eleven;
+    eleven.id = "workspace";
+    eleven.workspace_index = 11;
+    ModuleView twelve;
+    twelve.id = "workspace";
+    twelve.workspace_index = 12;
+    ModuleView thirteen;
+    thirteen.id = "workspace";
+    thirteen.workspace_index = 13;
+    const std::vector<ModuleView> screen{eleven, twelve, thirteen};
+    expect_int(next_desk_workspace(screen, 12), 13, "next after 12 is 13", __LINE__);
+    expect_int(next_desk_workspace(screen, 13), 11, "next after 13 is 11", __LINE__);
+    expect_int(next_desk_workspace(screen, 11), 12, "next after 11 is 12", __LINE__);
+
+    ModuleView five;
+    five.id = "workspace";
+    five.workspace_index = 5;
+    ModuleView divider;
+    divider.id = "desk-divider";
+    divider.workspace_index = 0;
+    ModuleView six;
+    six.id = "workspace";
+    six.workspace_index = 6;
+    const std::vector<ModuleView> grouped{five, divider, six};
+    expect_int(next_desk_workspace(grouped, 5), 6, "the divider is skipped", __LINE__);
+
+    const std::vector<ModuleView> partial{eleven, twelve};
+    expect_int(next_desk_workspace(partial, 99), 11, "a missing selection starts at the first workspace chip",
+               __LINE__);
+    expect_int(next_desk_workspace({}, 11), 0, "an empty row has no workspace chip", __LINE__);
+
+    const std::vector<ModuleView> alone{twelve};
+    expect_int(next_desk_workspace(alone, 12), 12, "one chip wraps to itself", __LINE__);
+}
+
 } // namespace
 
 int main()
@@ -1252,11 +1369,13 @@ int main()
     check_second_screen();
     check_screen_workspaces();
     check_desk_edit();
+    check_separate_screen_names();
     check_desk_name_enter();
     check_desk_edit_owner();
     check_desk_chip_frame();
     check_desk_chip_marks();
     check_desk_pointer();
+    check_next_desk_chip();
     check_absent_hardware();
     if (g_failures != 0) {
         std::fprintf(stderr, "upquick: row_test %d failed\n", g_failures);

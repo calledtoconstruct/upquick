@@ -247,16 +247,16 @@ bool name_text_ok(const std::string &text)
 
 } // namespace
 
-std::vector<std::string> workspace_name_argv(int station, const std::string &text)
+std::vector<std::string> workspace_name_argv(int index, const std::string &text)
 {
-    if (station < 1 || station > 9)
+    if (!desk_name_index_ok(index))
         return {};
     const std::string trimmed = trimmed_name(text);
     if (trimmed.empty())
-        return {"/usr/local/bin/up-desk", "name", std::to_string(station)};
+        return {"/usr/local/bin/up-desk", "name", std::to_string(index)};
     if (!name_text_ok(trimmed))
         return {};
-    return {"/usr/local/bin/up-desk", "name", std::to_string(station), trimmed};
+    return {"/usr/local/bin/up-desk", "name", std::to_string(index), trimmed};
 }
 
 std::vector<std::string> workspace_split_argv(const std::vector<int> &counts)
@@ -267,7 +267,7 @@ std::vector<std::string> workspace_split_argv(const std::vector<int> &counts)
             return {};
         sum += count;
     }
-    if (sum != 9)
+    if (sum != desk_pool(static_cast<int>(counts.size())))
         return {};
     std::vector<std::string> argv = {"/usr/local/bin/up-desk", "split"};
     for (int count : counts)

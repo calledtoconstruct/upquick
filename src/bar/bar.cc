@@ -1,5 +1,6 @@
 #include "bar/bar.h"
 
+#include "data/actions.h"
 #include "data/theme.h"
 
 #include <QtGui/qguiapplication_platform.h>
@@ -9,6 +10,7 @@
 #include <QFontMetrics>
 #include <QGuiApplication>
 #include <QKeyEvent>
+#include <QStyleHints>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPaintEvent>
@@ -35,8 +37,8 @@ bool desk_name_char(unsigned char c)
 int module_pixel_width(const QFontMetrics &text_fm, const QFontMetrics &icon_fm, const ModuleView &module)
 {
     if (!module.background.empty()) {
-        const int pad = text_fm.horizontalAdvance(QStringLiteral("  "));
-        return pad * 2 + text_fm.horizontalAdvance(QString::fromUtf8(module.text.c_str()));
+        const int space = text_fm.horizontalAdvance(QStringLiteral(" "));
+        return desk_chip_width(text_fm.horizontalAdvance(QString::fromUtf8(module.text.c_str())), space);
     }
     int width = 0;
     if (!module.icon.empty())
@@ -66,6 +68,9 @@ UpQuickBar::UpQuickBar()
     gesture_timer_->setSingleShot(true);
     gesture_timer_->setTimerType(Qt::PreciseTimer);
     QObject::connect(gesture_timer_, &QTimer::timeout, this, [this]() { on_gesture_timer(); });
+    caret_timer_ = new QTimer(this);
+    caret_timer_->setTimerType(Qt::PreciseTimer);
+    QObject::connect(caret_timer_, &QTimer::timeout, this, [this]() { update(); });
 }
 
 bool UpQuickBar::is_mapped() const
@@ -219,8 +224,51 @@ void UpQuickBar::showEvent(QShowEvent *event)
     write_x11();
 }
 
+void UpQuickBar::sync_caret()
+{
+    const bool naming = keyboard_edit_ && desk_name_index_ok(selected_index_);
+    if (!naming) {
+        if (caret_timing_) {
+            caret_timing_ = false;
+            if (caret_timer_ != nullptr)
+                caret_timer_->stop();
+        }
+        return;
+    }
+    if (caret_timing_)
+        return;
+    caret_started_ = std::chrono::steady_clock::now();
+    caret_timing_ = true;
+    int period = 1000;
+    if (const QStyleHints *hints = QGuiApplication::styleHints()) {
+        const int flash = hints->cursorFlashTime();
+        if (flash != 0)
+            period = flash;
+    }
+    caret_period_ms_ = period;
+    if (caret_timer_ == nullptr || period < 2)
+        return;
+    const int half = period / 2;
+    caret_timer_->setInterval(half < 1 ? 500 : half);
+    caret_timer_->start();
+}
+
+int UpQuickBar::caret_elapsed_ms() const
+{
+    if (!caret_timing_)
+        return 0;
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - caret_started_);
+    if (elapsed.count() < 0)
+        return 0;
+    if (elapsed.count() > 2000000000)
+        return 2000000000;
+    return static_cast<int>(elapsed.count());
+}
+
 void UpQuickBar::paintEvent(QPaintEvent *)
 {
+    sync_caret();
     QPainter painter(this);
     const QColor background = color_from(row_.background, QColor(0x1e, 0x1e, 0x2e));
     const QColor foreground = color_from(row_.foreground, QColor(0xcd, 0xd6, 0xf4));
@@ -247,23 +295,22 @@ void UpQuickBar::paintEvent(QPaintEvent *)
         const bool chip = !module.background.empty();
         const bool padded = chip || module.id == "workspace" || module.id == "desk-divider";
         if (padded) {
-            const int pad = text_fm.horizontalAdvance(QStringLiteral("  "));
+            const int space = text_fm.horizontalAdvance(QStringLiteral(" "));
             const QString text = QString::fromUtf8(module.text.c_str());
-            const int width = pad * 2 + text_fm.horizontalAdvance(text);
+            const int width = desk_chip_width(text_fm.horizontalAdvance(text), space);
             if (chip)
                 painter.fillRect(QRect(x, 0, width, height()), color_from(module.background, accent));
             painter.setFont(text_font);
             painter.setPen(color_from(module.text_color, chip ? background : foreground));
             painter.drawText(QRect(x, 0, width, height()), Qt::AlignCenter, text);
             if (module.id == "workspace") {
-                const int station =
-                    module.workspace_index >= 1 ? ((module.workspace_index - 1) % 10) + 1 : 0;
-                const bool naming = keyboard_edit_ && station >= 1 && station == selected_station_;
+                const bool naming = keyboard_edit_ && module.workspace_index == selected_index_;
                 const DeskChipFrame frame = desk_chip_frame(row_.desk_editing || keyboard_edit_, naming);
                 const QColor mark =
                     color_from(desk_mark_color(chip, row_.accent, row_.background), accent);
                 const int text_width = text_fm.horizontalAdvance(text);
-                for (const DeskPaintRect &piece : desk_chip_marks(frame, x, width, height(), text_width)) {
+                const bool caret_on = !naming || desk_caret_visible(caret_elapsed_ms(), caret_period_ms_);
+                for (const DeskPaintRect &piece : desk_chip_marks(frame, x, width, height(), text_width, caret_on)) {
                     if (piece.width > 0 && piece.height > 0)
                         painter.fillRect(QRect(piece.x, piece.y, piece.width, piece.height), mark);
                 }
@@ -370,6 +417,7 @@ void UpQuickBar::keyPressEvent(QKeyEvent *event)
         if (event->key() == Qt::Key_Escape) {
             draft_.clear();
             selected_station_ = 0;
+            selected_index_ = 0;
             keyboard_edit_ = false;
             divider_drag_ = false;
             chip_.suppress_show = false;
@@ -384,16 +432,52 @@ void UpQuickBar::keyPressEvent(QKeyEvent *event)
             return;
         }
         if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
-            if (event->isAutoRepeat())
+            DeskEnterAction action = desk_enter_action(event->isAutoRepeat());
+            if (!action.save)
                 return;
             DeskNameDraft draft;
             draft.station = selected_station_;
             draft.text = draft_;
             const std::string text = desk_name_enter(&draft);
             draft_ = draft.text;
-            if (actions_ != nullptr && selected_station_ >= 1 && selected_station_ <= 9)
-                actions_->rename_desk(selected_station_, text);
+            if (actions_ != nullptr && desk_name_index_ok(selected_index_))
+                actions_->rename_desk(selected_index_, text);
             apply_draft_label();
+            if (action.leave) {
+                draft_.clear();
+                selected_station_ = 0;
+                selected_index_ = 0;
+                keyboard_edit_ = false;
+                divider_drag_ = false;
+                chip_.suppress_show = false;
+                clear_chip_gesture();
+                release_bar_mouse();
+                release_desk_keyboard();
+                if (actions_ != nullptr) {
+                    actions_->end_desk_edit();
+                    actions_->close_popup();
+                }
+            }
+            update();
+            return;
+        }
+        if (event->key() == Qt::Key_Tab) {
+            DeskTabAction action = desk_tab_action(event->isAutoRepeat());
+            if (!action.save)
+                return;
+            DeskNameDraft draft;
+            draft.station = selected_station_;
+            draft.text = draft_;
+            const std::string text = desk_name_enter(&draft);
+            draft_ = draft.text;
+            if (actions_ != nullptr && desk_name_index_ok(selected_index_))
+                actions_->rename_desk(selected_index_, text);
+            apply_draft_label();
+            if (action.advance) {
+                const int next = next_desk_workspace(row_.left, selected_index_);
+                if (desk_name_index_ok(next))
+                    select_desk_station(next);
+            }
             update();
             return;
         }
@@ -498,25 +582,23 @@ void UpQuickBar::focus_saved_workspace()
 
 void UpQuickBar::apply_draft_label()
 {
-    if (!keyboard_edit_ || selected_station_ < 1 || selected_station_ > 9)
+    if (!keyboard_edit_ || !desk_name_index_ok(selected_index_))
         return;
     for (ModuleView &module : row_.left) {
-        if (module.id != "workspace")
+        if (module.id != "workspace" || module.workspace_index != selected_index_)
             continue;
-        const int station = module.workspace_index >= 1 ? ((module.workspace_index - 1) % 10) + 1 : 0;
-        if (station == selected_station_)
-            module.text = chip_label(selected_station_, draft_);
+        module.text = chip_label(selected_station_, draft_);
     }
 }
 
 void UpQuickBar::select_desk_station(int index)
 {
-    const int station = index >= 1 ? ((index - 1) % 10) + 1 : 0;
+    const int station = desk_shown_number(row_.desk_mode, row_.desk_base, index);
     DeskNameDraft draft;
-    const std::string saved =
-        station >= 1 && station <= 9 ? row_.desk_names[station] : std::string();
+    const std::string saved = desk_name_index_ok(index) ? row_.desk_names[index] : std::string();
     desk_name_select(&draft, station, saved);
     selected_station_ = draft.station;
+    selected_index_ = selected_station_ == 0 ? 0 : index;
     draft_ = draft.text;
     apply_draft_label();
     update();
@@ -574,6 +656,7 @@ void UpQuickBar::drop_desk_keyboard()
         return;
     draft_.clear();
     selected_station_ = 0;
+    selected_index_ = 0;
     keyboard_edit_ = false;
     release_desk_keyboard();
     apply_draft_label();

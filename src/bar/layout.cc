@@ -1,5 +1,6 @@
 #include "bar/layout.h"
 
+#include "data/actions.h"
 #include "data/json.h"
 
 #include <cctype>
@@ -258,7 +259,7 @@ std::vector<int> single_split(const JsonValue &root, int outputs)
             sum += value;
             counts.push_back(value);
         }
-        if (ok && sum == 9)
+        if (ok && sum == desk_pool(outputs))
             return counts;
         counts.clear();
     }
@@ -272,8 +273,14 @@ std::vector<int> equal_split(int outputs)
     std::vector<int> counts;
     if (outputs < 1)
         return counts;
-    const int base = 9 / outputs;
-    const int extra = 9 % outputs;
+    const int pool = desk_pool(outputs);
+    if (outputs > pool) {
+        for (int i = 0; i < outputs; ++i)
+            counts.push_back(i < pool ? 1 : 0);
+        return counts;
+    }
+    const int base = pool / outputs;
+    const int extra = pool % outputs;
     for (int i = 0; i < outputs; ++i)
         counts.push_back(i < extra ? base + 1 : base);
     return counts;
@@ -308,6 +315,30 @@ bool gesture_enters_edit(int presses, int elapsed_ms, bool moved, bool same_chip
     return false;
 }
 
+int next_desk_workspace(const std::vector<ModuleView> &modules, int selected_index)
+{
+    int first = -1;
+    int selected = -1;
+    const int count = static_cast<int>(modules.size());
+    for (int i = 0; i < count; ++i) {
+        if (modules[static_cast<std::size_t>(i)].id != "workspace")
+            continue;
+        if (first < 0)
+            first = i;
+        if (selected < 0 && modules[static_cast<std::size_t>(i)].workspace_index == selected_index)
+            selected = i;
+    }
+    if (first < 0)
+        return 0;
+    if (selected < 0)
+        return modules[static_cast<std::size_t>(first)].workspace_index;
+    for (int i = selected + 1; i < count; ++i) {
+        if (modules[static_cast<std::size_t>(i)].id == "workspace")
+            return modules[static_cast<std::size_t>(i)].workspace_index;
+    }
+    return modules[static_cast<std::size_t>(first)].workspace_index;
+}
+
 WorkspacePress workspace_press_result(bool editing, bool gesture)
 {
     if (editing)
@@ -329,7 +360,7 @@ void desk_name_select(DeskNameDraft *draft, int station, const std::string &save
 {
     if (draft == nullptr)
         return;
-    draft->station = station >= 1 && station <= 9 ? station : 0;
+    draft->station = station >= 1 && station <= 20 ? station : 0;
     draft->text = draft->station == 0 ? std::string() : saved_name;
 }
 
@@ -345,6 +376,26 @@ std::string desk_name_enter(DeskNameDraft *draft)
         --end;
     draft->text = draft->text.substr(begin, end - begin);
     return draft->text;
+}
+
+DeskEnterAction desk_enter_action(bool auto_repeat)
+{
+    if (auto_repeat)
+        return {};
+    DeskEnterAction action;
+    action.save = true;
+    action.leave = true;
+    return action;
+}
+
+DeskTabAction desk_tab_action(bool auto_repeat)
+{
+    if (auto_repeat)
+        return {};
+    DeskTabAction action;
+    action.save = true;
+    action.advance = true;
+    return action;
 }
 
 std::string mix_hex(const std::string &color, const std::string &toward, int toward_percent)
@@ -374,11 +425,11 @@ std::string mix_hex(const std::string &color, const std::string &toward, int tow
     return out;
 }
 
-void desk_names_from_screens(const std::string &screens, std::string names[10])
+void desk_names_from_screens(const std::string &screens, std::string names[100])
 {
     if (names == nullptr)
         return;
-    for (int i = 0; i < 10; ++i)
+    for (int i = 0; i < 100; ++i)
         names[i].clear();
     JsonValue root;
     if (!json_parse(screens, &root) || root.type != JsonValue::Type::Object)
@@ -386,10 +437,12 @@ void desk_names_from_screens(const std::string &screens, std::string names[10])
     const JsonValue *map = root.find("names");
     if (map == nullptr || map->type != JsonValue::Type::Object)
         return;
-    for (int station = 1; station <= 9; ++station) {
-        const JsonValue *value = map->find(std::string(1, static_cast<char>('0' + station)));
+    for (int index = 1; index <= 99; ++index) {
+        if (!desk_name_index_ok(index))
+            continue;
+        const JsonValue *value = map->find(std::to_string(index));
         if (value != nullptr && value->type == JsonValue::Type::String)
-            names[station] = value->text;
+            names[index] = value->text;
     }
 }
 
@@ -426,27 +479,24 @@ DeskPlace desk_place_for_screen(const std::string &screens, const std::string &s
             rest.push_back(std::move(output));
     }
     primary.insert(primary.end(), rest.begin(), rest.end());
-    const std::string mode = desk_mode_from_screens(screens);
     const int outputs = static_cast<int>(primary.size());
-    const std::vector<int> split = mode == "single" ? single_split(root, outputs) : std::vector<int>{};
+    const std::vector<int> split = single_split(root, outputs);
     int start = 1;
     for (int index = 0; index < outputs; ++index) {
         const Output &output = primary[static_cast<std::size_t>(index)];
-        const int count = mode == "single"
-            ? (index < static_cast<int>(split.size()) ? split[static_cast<std::size_t>(index)] : 0)
-            : 9;
+        const int count = index < static_cast<int>(split.size()) ? split[static_cast<std::size_t>(index)] : 0;
         if (output.name == screen) {
             place.count = count;
-            place.base = mode == "single" ? start : index * 10 + 1;
+            place.base = start;
             return place;
         }
-        if (mode == "single")
-            start += count;
+        start += count;
     }
     return place;
 }
 
-std::vector<DeskPaintRect> desk_chip_marks(DeskChipFrame frame, int x, int width, int height, int text_width)
+std::vector<DeskPaintRect> desk_chip_marks(DeskChipFrame frame, int x, int width, int height, int text_width,
+                                           bool caret_on)
 {
     std::vector<DeskPaintRect> marks;
     if (frame == DeskChipFrame::None || width < 6 || height < 6)
@@ -478,6 +528,8 @@ std::vector<DeskPaintRect> desk_chip_marks(DeskChipFrame frame, int x, int width
     marks.push_back(bottom);
     marks.push_back(left);
     marks.push_back(right);
+    if (!caret_on)
+        return marks;
     int caret_x = x + (width - text_width) / 2 + text_width + 2;
     const int min_x = x + 4;
     const int max_x = x + width - 4;
@@ -616,8 +668,10 @@ BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plug
     row.font_px = theme.font_size > 0 ? theme.font_size : kThemeFontPx;
     row.height = kBarHeightPx;
     row.desk_editing = facts.desk_editing;
-    for (int station = 0; station < 10; ++station)
-        row.desk_names[station] = facts.desk_names[station];
+    row.desk_mode = canonical_desk_mode(facts.desk_mode);
+    row.desk_base = facts.desk_base;
+    for (int index = 0; index < 100; ++index)
+        row.desk_names[index] = facts.desk_names[index];
 
     row.left.push_back(plain("system-menu", kIconMenu, "", row.accent, row.accent));
 
@@ -636,17 +690,16 @@ BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plug
         }
         const bool pinned = facts.desk_base > 0 && !facts.screen.empty();
         int span = facts.desk_count;
-        if (span < 0 || span > 9)
-            span = 9;
+        if (span < 0 || span > 20)
+            span = 0;
         const std::string painted = canonical_desk_mode(facts.desk_mode);
         auto add_chip = [&](int index, const I3Workspace *workspace) {
             ModuleView module;
             module.id = "workspace";
-            const int station = ((index - 1) % 10) + 1;
-            const int shown = painted == "single" ? index : station;
+            const int shown = desk_shown_number(painted, facts.desk_base, index);
             std::string name;
-            if (station >= 1 && station <= 9)
-                name = facts.desk_names[station];
+            if (desk_name_index_ok(index))
+                name = facts.desk_names[index];
             module.text = chip_label(shown, name);
             module.workspace_index = index;
             const bool focused = workspace != nullptr && workspace->focused;
@@ -701,10 +754,10 @@ BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plug
             add_chip(number, nullptr);
         };
         if (single_edit) {
-            const std::vector<int> groups = facts.desk_split.empty() ? std::vector<int>{9} : facts.desk_split;
+            const std::vector<int> groups = facts.desk_split.empty() ? equal_split(1) : facts.desk_split;
             int number = 1;
             int divider_index = 0;
-            for (std::size_t group = 0; group < groups.size() && number <= 9; ++group) {
+            for (std::size_t group = 0; group < groups.size(); ++group) {
                 if (group > 0) {
                     ModuleView divider;
                     divider.id = "desk-divider";
@@ -717,12 +770,8 @@ BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plug
                 int count = groups[group];
                 if (count < 0)
                     count = 0;
-                for (int step = 0; step < count && number <= 9; ++step, ++number)
+                for (int step = 0; step < count; ++step, ++number)
                     add_edit_number(number);
-            }
-            while (number <= 9) {
-                add_edit_number(number);
-                ++number;
             }
         } else if (pinned) {
             for (int step = 0; step < span; ++step) {
@@ -757,15 +806,17 @@ BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plug
         }
     }
 
-    bool absent = false;
-    for (const std::string &id : resolve_plugin_order(plugin_order)) {
-        if (hardware_chip(id) && !hardware_present(id, facts)) {
-            absent = true;
-            continue;
+    if (!facts.desk_editing) {
+        bool absent = false;
+        for (const std::string &id : resolve_plugin_order(plugin_order)) {
+            if (hardware_chip(id) && !hardware_present(id, facts)) {
+                absent = true;
+                continue;
+            }
+            row.right.push_back(plugin_module(id, facts, row));
         }
-        row.right.push_back(plugin_module(id, facts, row));
+        if (absent)
+            row.right.push_back(plain("more", nullptr, "\u22EE", row.accent, row.foreground));
     }
-    if (absent)
-        row.right.push_back(plain("more", nullptr, "\u22EE", row.accent, row.foreground));
     return row;
 }

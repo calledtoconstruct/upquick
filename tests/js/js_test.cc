@@ -1091,7 +1091,7 @@ void check_screen_scale_and_counts()
         std::ofstream mode(dir + "/up/desk-mode");
         mode << "each\n";
         std::ofstream names(dir + "/up/desk-names");
-        names << "3 Mail\n";
+        names << "3 Mail\n12 Code\n";
     }
     const std::string screens =
         "{\"outputs\":["
@@ -1100,8 +1100,9 @@ void check_screen_scale_and_counts()
         "]}";
     const std::string attached = attach_desk(screens, "/unused");
     expect(attached.find("\"mode\":\"separate\"") != std::string::npos, "a stored each is separate", __LINE__);
-    expect(attached.find("\"split\":[5,4]") != std::string::npos, "two outputs split five then four", __LINE__);
+    expect(attached.find("\"split\":[10,10]") != std::string::npos, "two outputs split ten then ten", __LINE__);
     expect(attached.find("\"3\":\"Mail\"") != std::string::npos, "a saved workspace name is attached", __LINE__);
+    expect(attached.find("\"12\":\"Code\"") != std::string::npos, "workspace 12 keeps its own name", __LINE__);
     expect(attached.find("\"counts\"") == std::string::npos, "workspace counts are not attached", __LINE__);
     {
         std::ofstream editing(dir + "/up/desk-editing");

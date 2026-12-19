@@ -824,7 +824,7 @@ void DockController::scroll_workspace(int direction)
         return;
     }
     std::vector<I3Workspace> mine;
-    if (desk_base_ >= 1 && desk_count_ >= 1 && desk_count_ <= 10) {
+    if (desk_base_ >= 1 && desk_count_ >= 1 && desk_count_ <= 20) {
         for (int step = 0; step < desk_count_; ++step) {
             I3Workspace slot;
             slot.index = desk_base_ + step;
