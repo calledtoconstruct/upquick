@@ -25,6 +25,11 @@ public:
     bool is_mapped() const;
     void set_actions(BarActions *actions);
     void set_row(const BarRow &row);
+    // True only when this process holds the X keyboard grab.
+    bool grab_desk_keyboard();
+    void release_desk_keyboard();
+    void drop_desk_keyboard();
+    void retry_desk_keyboard();
     void set_popup_module(const std::string &id);
     std::vector<ModuleSpan> module_rects() const;
 
@@ -93,6 +98,8 @@ private:
     ChipGesture chip_;
     // This bar took the keyboard. Other bars paint edit mode and do not grab.
     bool keyboard_edit_ = false;
+    bool desk_grabbed_ = false;
+    bool grab_failed_logged_ = false;
     int selected_station_ = 0;
     std::string draft_;
     bool divider_drag_ = false;

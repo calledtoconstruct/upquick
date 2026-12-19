@@ -1182,6 +1182,14 @@ void check_desk_name_enter()
     expect(wipe.size() == 3 && wipe[2] == "3", "Enter after an emptied draft clears the name", __LINE__);
 }
 
+void check_desk_edit_owner()
+{
+    expect_str(desk_edit_owner("1\nVirtual-2\n"), "Virtual-2", "the second line names the keyboard owner",
+               __LINE__);
+    expect_str(desk_edit_owner("1\n"), "", "a bare editing flag has no owner", __LINE__);
+    expect_str(desk_edit_owner("1"), "", "a missing second line has no owner", __LINE__);
+}
+
 } // namespace
 
 int main()
@@ -1199,6 +1207,7 @@ int main()
     check_screen_workspaces();
     check_desk_edit();
     check_desk_name_enter();
+    check_desk_edit_owner();
     check_absent_hardware();
     if (g_failures != 0) {
         std::fprintf(stderr, "upquick: row_test %d failed\n", g_failures);

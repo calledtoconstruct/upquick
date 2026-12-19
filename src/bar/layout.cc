@@ -446,6 +446,23 @@ DeskPlace desk_place_for_screen(const std::string &screens, const std::string &s
     return place;
 }
 
+std::string desk_edit_owner(const std::string &file)
+{
+    const std::size_t nl = file.find('\n');
+    if (nl == std::string::npos)
+        return {};
+    std::string owner = file.substr(nl + 1);
+    while (!owner.empty() && (owner.back() == '\n' || owner.back() == '\r' || owner.back() == ' '))
+        owner.pop_back();
+    std::size_t start = 0;
+    while (start < owner.size() && (owner[start] == ' ' || owner[start] == '\t'))
+        ++start;
+    owner = owner.substr(start);
+    if (owner.find('\n') != std::string::npos)
+        return {};
+    return owner;
+}
+
 bool desk_editing_from_screens(const std::string &screens)
 {
     JsonValue root;

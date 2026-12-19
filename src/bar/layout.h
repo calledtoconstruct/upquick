@@ -129,6 +129,8 @@ enum class WorkspacePress { Show, Edit, Naming };
 WorkspacePress workspace_press_result(bool editing, bool gesture);
 // True when the screens snapshot contains "editing": true.
 bool desk_editing_from_screens(const std::string &screens);
+// The output named on the second line of desk-editing. Empty when that line is missing.
+std::string desk_edit_owner(const std::string &file);
 // The snapshot's split array. Empty when that array is missing.
 std::vector<int> desk_split_from_screens(const std::string &screens);
 // Blends each channel of color toward the other color. Rounds half up.
@@ -165,6 +167,8 @@ public:
     virtual void activate_slot(const std::string &) {}
     // The bar that saw the gesture. Other bars only notice the file.
     virtual void begin_desk_edit() {}
+    // The bar that was clicked. Other bars release the keyboard when they see this.
+    virtual void claim_desk_keyboard() {}
     virtual void end_desk_edit() {}
     virtual void rename_desk(int station, const std::string &text)
     {

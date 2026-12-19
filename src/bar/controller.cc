@@ -425,6 +425,7 @@ void DockController::publish()
     desk_count_ = place.count;
     const BarRow row = build_bar_row(facts, load_plugin_order());
     bar_->set_row(row);
+    sync_desk_keyboard();
     if (surface_ != nullptr)
         surface_->set_theme(row.background, row.accent);
     deliver_mapped();
@@ -588,8 +589,9 @@ void ensure_dir(const std::string &dir)
     mkdir(dir.c_str(), 0755);
 }
 
-// One character, 1, while this bar is editing. Removed on Escape.
-void set_desk_editing(bool on)
+// First line 1 while editing. Second line is the output that owns the keyboard.
+// Removed on Escape.
+void set_desk_editing(bool on, const std::string &owner)
 {
     const std::string dir = desk_up_dir();
     if (dir.empty())
@@ -601,8 +603,12 @@ void set_desk_editing(bool on)
     }
     ensure_dir(dir);
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (out)
-        out << '1';
+    if (!out)
+        return;
+    out << '1';
+    if (!owner.empty() && owner.find('\n') == std::string::npos)
+        out << '\n' << owner;
+    out << '\n';
 }
 
 // Mode, split, names, and editing. A change to any of them refreshes the screens snapshot.
@@ -625,6 +631,9 @@ void DockController::poll_inputs()
         refresh_screens();
         publish();
     }
+    // The other bar releases on its own poll. Retry here so this bar
+    // takes the keyboard without waiting for the next one-second sample.
+    sync_desk_keyboard();
     poll_signals();
     if (pulse_ != nullptr) {
         pulse_->iterate();
@@ -718,18 +727,46 @@ void DockController::run_command(const std::string &id)
     actions_.run(id, passwd_home());
 }
 
+void DockController::sync_desk_keyboard()
+{
+    if (bar_ == nullptr)
+        return;
+    const std::string file = desk_file("desk-editing");
+    if (file.find('1') == std::string::npos)
+        return;
+    const std::string owner = desk_edit_owner(file);
+    if (!owner.empty() && owner != pin_)
+        bar_->drop_desk_keyboard();
+    else
+        bar_->retry_desk_keyboard();
+}
+
 void DockController::begin_desk_edit()
 {
-    set_desk_editing(true);
+    set_desk_editing(true, pin_);
     refresh_screens();
     desk_mode_loaded_ = true;
     desk_mode_text_ = saved_desk_stamp();
     publish();
 }
 
+void DockController::claim_desk_keyboard()
+{
+    const std::string file = desk_file("desk-editing");
+    if (file.find('1') == std::string::npos)
+        return;
+    set_desk_editing(true, pin_);
+    refresh_screens();
+    desk_mode_loaded_ = true;
+    desk_mode_text_ = saved_desk_stamp();
+    publish();
+    if (bar_ != nullptr)
+        bar_->retry_desk_keyboard();
+}
+
 void DockController::end_desk_edit()
 {
-    set_desk_editing(false);
+    set_desk_editing(false, {});
     split_dragging_ = false;
     have_split_preview_ = false;
     split_preview_.clear();

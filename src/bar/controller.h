@@ -55,6 +55,7 @@ public:
     bool slot_loaded(const std::string &id) override;
     void activate_slot(const std::string &slot) override;
     void begin_desk_edit() override;
+    void claim_desk_keyboard() override;
     void end_desk_edit() override;
     void rename_desk(int station, const std::string &text) override;
     void preview_divider(int index, int left, bool commit) override;
@@ -85,6 +86,7 @@ private:
     void sample_bluetooth();
     void sample_disk();
     void poll_inputs();
+    void sync_desk_keyboard();
     void try_i3();
     void note_i3();
     void start_timers();

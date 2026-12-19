@@ -19,6 +19,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <string>
 
 #include <xcb/xcb.h>
@@ -102,16 +104,8 @@ std::vector<ModuleSpan> UpQuickBar::module_rects() const
 void UpQuickBar::set_row(const BarRow &row)
 {
     row_ = row;
-    if (keyboard_edit_) {
-        const bool grabber = QWidget::keyboardGrabber() == this;
-        if (!row_.desk_editing || !grabber) {
-            draft_.clear();
-            selected_station_ = 0;
-            keyboard_edit_ = false;
-            if (grabber)
-                releaseKeyboard();
-        }
-    }
+    if (keyboard_edit_ && !row_.desk_editing)
+        drop_desk_keyboard();
     apply_draft_label();
     if (row_.height > 0)
         setFixedHeight(row_.height);
@@ -367,7 +361,7 @@ void UpQuickBar::keyPressEvent(QKeyEvent *event)
             chip_.suppress_show = false;
             clear_chip_gesture();
             release_bar_mouse();
-            releaseKeyboard();
+            release_desk_keyboard();
             if (actions_ != nullptr) {
                 actions_->end_desk_edit();
                 actions_->close_popup();
@@ -515,6 +509,70 @@ void UpQuickBar::select_desk_station(int index)
     update();
 }
 
+bool UpQuickBar::grab_desk_keyboard()
+{
+    if (desk_grabbed_)
+        return true;
+    // Qt routes keys to the grabber widget. grabKeyboard records this widget
+    // even when the X grab fails, so the reply status is checked separately.
+    grabKeyboard();
+    xcb_connection_t *xcb = connection();
+    const xcb_window_t window = static_cast<xcb_window_t>(winId());
+    if (xcb == nullptr || window == XCB_NONE) {
+        releaseKeyboard();
+        return false;
+    }
+    const xcb_grab_keyboard_cookie_t cookie = xcb_grab_keyboard(
+        xcb, 0, window, XCB_CURRENT_TIME, XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC);
+    xcb_grab_keyboard_reply_t *reply = xcb_grab_keyboard_reply(xcb, cookie, nullptr);
+    desk_grabbed_ = reply != nullptr && reply->status == XCB_GRAB_STATUS_SUCCESS;
+    if (!desk_grabbed_) {
+        if (!grab_failed_logged_) {
+            const unsigned status = reply == nullptr ? 0xff : reply->status;
+            std::fprintf(stderr, "upquick: desk keyboard grab failed status=%u\n", status);
+            grab_failed_logged_ = true;
+        }
+        std::free(reply);
+        releaseKeyboard();
+        return false;
+    }
+    grab_failed_logged_ = false;
+    std::free(reply);
+    xcb_flush(xcb);
+    return true;
+}
+
+void UpQuickBar::release_desk_keyboard()
+{
+    releaseKeyboard();
+    if (!desk_grabbed_)
+        return;
+    xcb_connection_t *xcb = connection();
+    if (xcb != nullptr) {
+        xcb_ungrab_keyboard(xcb, XCB_CURRENT_TIME);
+        xcb_flush(xcb);
+    }
+    desk_grabbed_ = false;
+}
+
+void UpQuickBar::drop_desk_keyboard()
+{
+    if (!keyboard_edit_ && !desk_grabbed_)
+        return;
+    draft_.clear();
+    selected_station_ = 0;
+    keyboard_edit_ = false;
+    release_desk_keyboard();
+    apply_draft_label();
+    update();
+}
+
+void UpQuickBar::retry_desk_keyboard()
+{
+    if (keyboard_edit_ && !desk_grabbed_)
+        grab_desk_keyboard();
+}
+
 void UpQuickBar::open_desk_edit()
 {
     if (gesture_timer_ != nullptr)
@@ -526,9 +584,9 @@ void UpQuickBar::open_desk_edit()
     keyboard_edit_ = true;
     setMouseTracking(false);
     select_desk_station(chip_.index);
+    grab_desk_keyboard();
     if (actions_ != nullptr)
         actions_->begin_desk_edit();
-    grabKeyboard();
 }
 
 void UpQuickBar::begin_chip_press(const ModuleView &module, const QRect &rect)
@@ -574,8 +632,10 @@ void UpQuickBar::handle_workspace_press(const ModuleView &module, const QRect &r
         chip_.show_pending = false;
         chip_.active = false;
         keyboard_edit_ = true;
-        grabKeyboard();
         select_desk_station(module.workspace_index);
+        if (actions_ != nullptr)
+            actions_->claim_desk_keyboard();
+        grab_desk_keyboard();
         return;
     }
     if (chip_.show_pending)
