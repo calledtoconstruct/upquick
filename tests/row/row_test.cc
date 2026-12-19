@@ -1158,6 +1158,30 @@ void check_desk_edit()
     expect(find_id(separate.left, "desk-divider") == nullptr, "separate edit mode has no divider", __LINE__);
 }
 
+void check_desk_name_enter()
+{
+    DeskNameDraft draft;
+    desk_name_select(&draft, 3, "Mail");
+    expect_int(draft.station, 3, "selecting station 3 keeps that station", __LINE__);
+    expect_str(draft.text, "Mail", "selecting station 3 when the saved name is Mail keeps Mail", __LINE__);
+    expect_str(chip_label(draft.station, draft.text), "3 Mail", "the selected chip still shows 3 Mail",
+               __LINE__);
+
+    const std::string kept = desk_name_enter(&draft);
+    expect_str(kept, "Mail", "Enter with that draft does not clear the name", __LINE__);
+    expect_str(draft.text, "Mail", "Enter leaves the trimmed name on the chip", __LINE__);
+    const std::vector<std::string> saved = workspace_name_argv(draft.station, kept);
+    expect(saved.size() == 4 && saved[2] == "3" && saved[3] == "Mail",
+           "Enter with the seeded name saves Mail again", __LINE__);
+
+    draft.text.clear();
+    const std::string cleared = desk_name_enter(&draft);
+    expect_str(cleared, "", "Enter after the draft was emptied does clear it", __LINE__);
+    expect_str(draft.text, "", "an emptied draft stays empty after Enter", __LINE__);
+    const std::vector<std::string> wipe = workspace_name_argv(3, cleared);
+    expect(wipe.size() == 3 && wipe[2] == "3", "Enter after an emptied draft clears the name", __LINE__);
+}
+
 } // namespace
 
 int main()
@@ -1174,6 +1198,7 @@ int main()
     check_second_screen();
     check_screen_workspaces();
     check_desk_edit();
+    check_desk_name_enter();
     check_absent_hardware();
     if (g_failures != 0) {
         std::fprintf(stderr, "upquick: row_test %d failed\n", g_failures);

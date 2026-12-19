@@ -43,6 +43,8 @@ struct BarRow {
     int height = kBarHeightPx;
     // True while desk-editing contains 1. Scroll does nothing, and a chip click names.
     bool desk_editing = false;
+    // Stations 1 through 9. Index 0 is unused. Selecting a chip seeds the draft from this.
+    std::string desk_names[10];
 };
 
 struct BarFacts {
@@ -96,6 +98,19 @@ inline std::string canonical_desk_mode(const std::string &saved)
 
 // "3", or "3 Mail" when the name is not empty.
 std::string chip_label(int station, const std::string &name);
+
+// The chip selected for a name, and the text that chip is showing.
+struct DeskNameDraft {
+    int station = 0;
+    std::string text;
+};
+
+// Selecting a station seeds the draft from that number's saved name.
+void desk_name_select(DeskNameDraft *draft, int station, const std::string &saved_name);
+
+// Enter trims the draft and returns the text to save. Empty text clears.
+// The draft keeps the trimmed text so the chip still shows it.
+std::string desk_name_enter(DeskNameDraft *draft);
 
 // Even split. Base is 9 / n, and the first 9 % n outputs get one extra.
 // A tenth output is 0. Fewer than one output is empty.

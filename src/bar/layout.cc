@@ -325,6 +325,28 @@ std::string chip_label(int station, const std::string &name)
     return number + " " + name;
 }
 
+void desk_name_select(DeskNameDraft *draft, int station, const std::string &saved_name)
+{
+    if (draft == nullptr)
+        return;
+    draft->station = station >= 1 && station <= 9 ? station : 0;
+    draft->text = draft->station == 0 ? std::string() : saved_name;
+}
+
+std::string desk_name_enter(DeskNameDraft *draft)
+{
+    if (draft == nullptr)
+        return {};
+    std::size_t begin = 0;
+    std::size_t end = draft->text.size();
+    while (begin < end && (draft->text[begin] == ' ' || draft->text[begin] == '\t'))
+        ++begin;
+    while (end > begin && (draft->text[end - 1] == ' ' || draft->text[end - 1] == '\t'))
+        --end;
+    draft->text = draft->text.substr(begin, end - begin);
+    return draft->text;
+}
+
 std::string mix_hex(const std::string &color, const std::string &toward, int toward_percent)
 {
     int red = 0;
@@ -529,6 +551,8 @@ BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plug
     row.font_px = theme.font_size > 0 ? theme.font_size : kThemeFontPx;
     row.height = kBarHeightPx;
     row.desk_editing = facts.desk_editing;
+    for (int station = 0; station < 10; ++station)
+        row.desk_names[station] = facts.desk_names[station];
 
     row.left.push_back(plain("system-menu", kIconMenu, "", row.accent, row.accent));
 

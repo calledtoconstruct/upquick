@@ -102,6 +102,16 @@ std::vector<ModuleSpan> UpQuickBar::module_rects() const
 void UpQuickBar::set_row(const BarRow &row)
 {
     row_ = row;
+    if (keyboard_edit_) {
+        const bool grabber = QWidget::keyboardGrabber() == this;
+        if (!row_.desk_editing || !grabber) {
+            draft_.clear();
+            selected_station_ = 0;
+            keyboard_edit_ = false;
+            if (grabber)
+                releaseKeyboard();
+        }
+    }
     apply_draft_label();
     if (row_.height > 0)
         setFixedHeight(row_.height);
@@ -368,9 +378,13 @@ void UpQuickBar::keyPressEvent(QKeyEvent *event)
         if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
             if (event->isAutoRepeat())
                 return;
+            DeskNameDraft draft;
+            draft.station = selected_station_;
+            draft.text = draft_;
+            const std::string text = desk_name_enter(&draft);
+            draft_ = draft.text;
             if (actions_ != nullptr && selected_station_ >= 1 && selected_station_ <= 9)
-                actions_->rename_desk(selected_station_, draft_);
-            draft_.clear();
+                actions_->rename_desk(selected_station_, text);
             apply_draft_label();
             update();
             return;
@@ -491,8 +505,12 @@ void UpQuickBar::apply_draft_label()
 void UpQuickBar::select_desk_station(int index)
 {
     const int station = index >= 1 ? ((index - 1) % 10) + 1 : 0;
-    selected_station_ = station >= 1 && station <= 9 ? station : 0;
-    draft_.clear();
+    DeskNameDraft draft;
+    const std::string saved =
+        station >= 1 && station <= 9 ? row_.desk_names[station] : std::string();
+    desk_name_select(&draft, station, saved);
+    selected_station_ = draft.station;
+    draft_ = draft.text;
     apply_draft_label();
     update();
 }
@@ -555,6 +573,8 @@ void UpQuickBar::handle_workspace_press(const ModuleView &module, const QRect &r
             gesture_timer_->stop();
         chip_.show_pending = false;
         chip_.active = false;
+        keyboard_edit_ = true;
+        grabKeyboard();
         select_desk_station(module.workspace_index);
         return;
     }
