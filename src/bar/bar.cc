@@ -56,6 +56,7 @@ UpQuickBar::UpQuickBar()
     setAttribute(Qt::WA_X11NetWmWindowTypeDock);
     setAttribute(Qt::WA_QuitOnClose, false);
     setFocusPolicy(Qt::NoFocus);
+    setMouseTracking(true);
     setFixedHeight(kBarHeightPx);
     setAutoFillBackground(true);
     QPalette palette = this->palette();
@@ -486,7 +487,6 @@ void UpQuickBar::clear_chip_gesture()
         gesture_timer_->stop();
     timer_holds_ = false;
     chip_ = ChipGesture{};
-    setMouseTracking(false);
 }
 
 void UpQuickBar::focus_saved_workspace()
@@ -595,7 +595,6 @@ void UpQuickBar::open_desk_edit()
     chip_.suppress_show = true;
     chip_.active = false;
     keyboard_edit_ = true;
-    setMouseTracking(false);
     select_desk_station(chip_.index);
     grab_desk_keyboard();
     if (actions_ != nullptr)
@@ -756,6 +755,24 @@ void UpQuickBar::begin_divider_drag(int index)
     if (pair >= 2 && divider_left_ > pair - 1)
         divider_left_ = pair - 1;
     grab_bar_mouse();
+    apply_desk_pointer(QPoint());
+}
+
+void UpQuickBar::apply_desk_pointer(const QPoint &point)
+{
+    std::string id;
+    if (!divider_drag_) {
+        for (const Hit &hit : hits_) {
+            if (!hit.rect.contains(point))
+                continue;
+            id = hit.module.id;
+            break;
+        }
+    }
+    if (desk_pointer(id, divider_drag_) == DeskPointer::Split)
+        setCursor(Qt::SplitHCursor);
+    else
+        unsetCursor();
 }
 
 void UpQuickBar::mouseMoveEvent(QMouseEvent *event)
@@ -765,8 +782,10 @@ void UpQuickBar::mouseMoveEvent(QMouseEvent *event)
     const QPoint point = event->position().toPoint();
     if (divider_drag_) {
         update_divider_drag(point, false);
+        apply_desk_pointer(point);
         return;
     }
+    apply_desk_pointer(point);
     if (!chip_.active)
         return;
     if (!chip_.rect.contains(point))
@@ -781,6 +800,7 @@ void UpQuickBar::mouseReleaseEvent(QMouseEvent *event)
     if (divider_drag_) {
         update_divider_drag(point, true);
         release_bar_mouse();
+        apply_desk_pointer(point);
         return;
     }
     if (!chip_.pressed)
@@ -811,8 +831,12 @@ void UpQuickBar::mouseReleaseEvent(QMouseEvent *event)
 
 bool UpQuickBar::event(QEvent *event)
 {
-    if (event->type() == QEvent::Leave && chip_.active)
-        chip_.moved = true;
+    if (event->type() == QEvent::Leave) {
+        if (chip_.active)
+            chip_.moved = true;
+        if (!divider_drag_)
+            unsetCursor();
+    }
     const bool handled = QWidget::event(event);
     if (event->type() == QEvent::WinIdChange && have_rect_)
         write_x11();

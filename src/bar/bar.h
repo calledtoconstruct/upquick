@@ -63,6 +63,7 @@ private:
     void begin_divider_drag(int index);
     void update_divider_drag(const QPoint &point, bool commit);
     int divider_left_at(const QPoint &point) const;
+    void apply_desk_pointer(const QPoint &point);
 
     DockAtoms atoms_{};
     bool atoms_ready_ = false;

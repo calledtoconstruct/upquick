@@ -1226,6 +1226,16 @@ void check_desk_chip_marks()
                "a filled chip marks itself in the bar background", __LINE__);
 }
 
+void check_desk_pointer()
+{
+    expect(desk_pointer("workspace", false) == DeskPointer::Arrow, "a workspace chip keeps the arrow", __LINE__);
+    expect(desk_pointer("", false) == DeskPointer::Arrow, "empty bar space keeps the arrow", __LINE__);
+    expect(desk_pointer("desk-divider", false) == DeskPointer::Split,
+           "the divider offers a horizontal drag", __LINE__);
+    expect(desk_pointer("", true) == DeskPointer::Split,
+           "dragging keeps the drag cursor after the pointer leaves the line", __LINE__);
+}
+
 } // namespace
 
 int main()
@@ -1246,6 +1256,7 @@ int main()
     check_desk_edit_owner();
     check_desk_chip_frame();
     check_desk_chip_marks();
+    check_desk_pointer();
     check_absent_hardware();
     if (g_failures != 0) {
         std::fprintf(stderr, "upquick: row_test %d failed\n", g_failures);

@@ -159,6 +159,16 @@ inline std::string desk_mark_color(bool filled, const std::string &accent, const
 {
     return filled ? background : accent;
 }
+
+// Arrow everywhere else. Split on the divider, and for the whole drag.
+enum class DeskPointer { Arrow, Split };
+
+inline DeskPointer desk_pointer(const std::string &module_id, bool dragging)
+{
+    if (dragging || module_id == "desk-divider")
+        return DeskPointer::Split;
+    return DeskPointer::Arrow;
+}
 // True when the screens snapshot contains "editing": true.
 bool desk_editing_from_screens(const std::string &screens);
 // The output named on the second line of desk-editing. Empty when that line is missing.
