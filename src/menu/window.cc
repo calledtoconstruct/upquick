@@ -262,8 +262,16 @@ void MenuWindow::keyPressEvent(QKeyEvent *event)
 
 void MenuWindow::mousePressEvent(QMouseEvent *event)
 {
-    if (event != nullptr && pointer_fn_)
+    if (event != nullptr && pointer_fn_ && event->button() == Qt::LeftButton)
         pointer_fn_("down", event->position().x(), event->position().y(), 0);
+    if (event != nullptr)
+        event->accept();
+}
+
+void MenuWindow::mouseReleaseEvent(QMouseEvent *event)
+{
+    if (event != nullptr && pointer_fn_ && event->button() == Qt::LeftButton)
+        pointer_fn_("up", event->position().x(), event->position().y(), 0);
     if (event != nullptr)
         event->accept();
 }

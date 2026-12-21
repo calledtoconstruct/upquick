@@ -209,11 +209,6 @@ bool PulseVolume::pending() const
     return impl_ != nullptr && !impl_->answered;
 }
 
-bool PulseVolume::failed() const
-{
-    return impl_ != nullptr && impl_->failed;
-}
-
 std::uint64_t PulseVolume::generation() const
 {
     return impl_ == nullptr ? 0 : impl_->generation;

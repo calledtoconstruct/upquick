@@ -11,5 +11,15 @@ SOURCES = js_test.cc \
     ../../src/data/actions.cc \
     ../../src/data/requests.cc \
     ../../src/data/json.cc \
+    ../../src/data/cpu.cc \
+    ../../src/data/memory.cc \
+    ../../src/data/disk.cc \
+    ../../src/data/network.cc \
+    ../../src/data/volume.cc \
+    ../../src/data/battery.cc \
+    ../../src/data/time.cc \
+    ../../src/data/theme.cc \
+    ../../src/data/i3.cc \
+    ../../src/bar/layout.cc \
     ../../src/menu/catalog.cc \
     ../../src/menu/background.cc

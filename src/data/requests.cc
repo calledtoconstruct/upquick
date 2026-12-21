@@ -16,8 +16,12 @@
 #include <utility>
 #include <vector>
 
+#include <spawn.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+extern char **environ;
 
 namespace {
 
@@ -123,6 +127,30 @@ std::string read_file(const std::string &path, std::size_t cap)
     return text;
 }
 
+std::string read_tail(const std::string &path, std::size_t cap)
+{
+    std::ifstream input(path, std::ios::binary);
+    if (!input)
+        return {};
+    input.seekg(0, std::ios::end);
+    const std::streamoff size = input.tellg();
+    if (size <= 0)
+        return {};
+    std::streamoff start = 0;
+    if (static_cast<std::size_t>(size) > cap)
+        start = size - static_cast<std::streamoff>(cap);
+    input.seekg(start);
+    std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    if (start > 0) {
+        const auto nl = text.find('\n');
+        if (nl != std::string::npos)
+            text.erase(0, nl + 1);
+        else
+            text.clear();
+    }
+    return text;
+}
+
 std::string trim_copy(std::string text)
 {
     while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' '))
@@ -156,10 +184,11 @@ bool write_file(const std::string &path, const std::string &body)
 
 bool slug_ok(const std::string &text)
 {
-    if (text.empty() || text.size() > 64 || text[0] == '-')
+    if (text.empty() || text.size() > 64 || text[0] == '-' || text.find("..") != std::string::npos)
         return false;
     for (unsigned char c : text) {
-        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'))
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_'
+              || c == '-'))
             return false;
     }
     return true;
@@ -254,7 +283,7 @@ std::string lock_color(const std::string &theme)
         return "f4f1ea";
     if (theme == "pine")
         return "1f6b4a";
-    if (theme == "night")
+    if (theme == "night" || theme == "clock")
         return "1e1e2e";
     return "000000";
 }
@@ -345,13 +374,15 @@ bool save_ledger(const std::string &path, const std::vector<LedgerEntry> &entrie
 
 bool bar_slot(const std::string &id)
 {
-    return id == "cpu" || id == "memory" || id == "filesystem" || id == "network" || id == "volume"
-        || id == "battery" || id == "weather" || id == "world-clock" || id == "date";
+    return id == "cpu" || id == "memory" || id == "filesystem" || id == "network" || id == "monitors"
+        || id == "bluetooth" || id == "volume" || id == "battery" || id == "weather" || id == "world-clock"
+        || id == "date";
 }
 
 std::vector<std::string> builtin_order()
 {
-    return {"cpu", "memory", "filesystem", "network", "volume", "battery", "weather", "world-clock", "date"};
+    return {"cpu", "memory", "filesystem", "network", "monitors", "bluetooth", "volume", "battery", "weather",
+            "world-clock", "date"};
 }
 
 std::vector<std::string> read_order(const std::string &text)
@@ -460,57 +491,6 @@ std::string resolve_desktop(const std::string &home, const std::string &data_dir
     return {};
 }
 
-bool mode_ok(const std::string &mode)
-{
-    if (mode.empty() || mode.size() > 32)
-        return false;
-    for (unsigned char c : mode) {
-        if (!((c >= '0' && c <= '9') || c == 'x' || c == '.' || c == '+' || c == '-'))
-            return false;
-    }
-    return true;
-}
-
-std::vector<ScreenOutput> outputs_from_json(const std::string &text)
-{
-    std::vector<ScreenOutput> outputs;
-    JsonValue root;
-    if (!json_parse(text, &root))
-        return outputs;
-    const JsonValue *list = root.find("outputs");
-    if (list == nullptr || list->type != JsonValue::Type::Array)
-        return outputs;
-    for (const JsonValue &item : list->array) {
-        if (item.type != JsonValue::Type::Object)
-            continue;
-        ScreenOutput output;
-        if (const JsonValue *name = item.find("name")) {
-            if (name->type == JsonValue::Type::String)
-                output.name = name->text;
-        }
-        if (const JsonValue *primary = item.find("primary"))
-            output.primary = primary->as_bool(false);
-        if (const JsonValue *mode = item.find("mode")) {
-            if (mode->type == JsonValue::Type::String)
-                output.mode = mode->text;
-        }
-        if (const JsonValue *width = item.find("width"))
-            output.width = width->as_int(0);
-        if (const JsonValue *height = item.find("height"))
-            output.height = height->as_int(0);
-        if (const JsonValue *x = item.find("x"))
-            output.x = x->as_int(0);
-        if (const JsonValue *y = item.find("y"))
-            output.y = y->as_int(0);
-        if (output.mode.empty() && output.width > 0 && output.height > 0)
-            output.mode = std::to_string(output.width) + "x" + std::to_string(output.height);
-        if (!screen_name_ok(output.name) || !mode_ok(output.mode))
-            continue;
-        outputs.push_back(std::move(output));
-    }
-    return outputs;
-}
-
 std::string unescape_dbus(const std::string &text)
 {
     std::string out;
@@ -519,6 +499,21 @@ std::string unescape_dbus(const std::string &text)
             const char next = text[i + 1];
             if (next == '"' || next == '\\') {
                 out.push_back(next);
+                ++i;
+                continue;
+            }
+            if (next == 'n') {
+                out.push_back('\n');
+                ++i;
+                continue;
+            }
+            if (next == 't') {
+                out.push_back('\t');
+                ++i;
+                continue;
+            }
+            if (next == 'r') {
+                out.push_back('\r');
                 ++i;
                 continue;
             }
@@ -672,9 +667,64 @@ bool request_detail_ok(const std::string &detail)
     return true;
 }
 
+bool request_payload_ok(const std::string &action, const std::string &detail)
+{
+    if (action == "pick-choose") {
+        if (detail.empty() || detail.size() > 1024)
+            return false;
+        for (unsigned char c : detail) {
+            if (c < 32 || c == 127)
+                return false;
+        }
+        return true;
+    }
+    if (action == "monitor-keep") {
+        if (detail.size() > 2048)
+            return false;
+        if (detail.empty())
+            return true;
+        if (detail[0] == '-' || detail.find("..") != std::string::npos)
+            return false;
+        for (unsigned char c : detail) {
+            const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' '
+                || c == '.' || c == '_' || c == '+' || c == '-';
+            if (!ok)
+                return false;
+        }
+        return true;
+    }
+    if (action == "apply-wallpaper") {
+        if (detail.empty())
+            return true;
+        if (detail.size() > 1024 || detail.find("..") != std::string::npos)
+            return false;
+        if (detail[0] == '-')
+            return false;
+        for (unsigned char c : detail) {
+            if (c < 32 || c == 127)
+                return false;
+        }
+        return true;
+    }
+    return request_detail_ok(detail);
+}
+
+std::string live_power_profile()
+{
+    std::string text = capture_stdout({"powerprofilesctl", "get"});
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' '))
+        text.pop_back();
+    if (one_of(text, "performance", "balanced", "power-saver"))
+        return text;
+    return {};
+}
+
 std::string power_state_json(const std::string &home)
 {
-    const PowerSettings settings = load_power(home);
+    PowerSettings settings = load_power(home);
+    const std::string live = live_power_profile();
+    if (!live.empty())
+        settings.profile = live;
     JsonWriter writer;
     writer.begin_object();
     writer.key("profile");
@@ -703,7 +753,7 @@ std::string notifications_state_json(const std::string &home)
     writer.begin_array();
     const std::string path = state_up(home);
     if (!path.empty()) {
-        const std::string text = read_file(path + "/notifications.jsonl", 1024 * 1024);
+        const std::string text = read_tail(path + "/notifications.jsonl", 1024 * 1024);
         std::vector<JsonValue> rows;
         std::string line;
         for (std::size_t i = 0; i <= text.size(); ++i) {
@@ -761,6 +811,8 @@ std::string ai_state_json(const std::string &home)
         }
         std::sort(totals.begin(), totals.end(),
                   [](const std::pair<std::string, long long> &left, const std::pair<std::string, long long> &right) {
+                      if (left.second != right.second)
+                          return left.second > right.second;
                       return left.first < right.first;
                   });
         for (const std::pair<std::string, long long> &row : totals) {
@@ -801,7 +853,7 @@ bool append_notification(const std::string &home, const std::string &app, const 
         return false;
     const std::string path = folder + "/notifications.jsonl";
     const long long now = static_cast<long long>(std::time(nullptr));
-    const std::string existing = read_file(path, 1024 * 1024);
+    const std::string existing = read_tail(path, 1024 * 1024);
     std::string last;
     std::string line;
     for (std::size_t i = 0; i <= existing.size(); ++i) {
@@ -832,9 +884,41 @@ bool append_notification(const std::string &home, const std::string &app, const 
     writer.string(body);
     writer.end_object();
     const std::string row = writer.str() + "\n";
-    if (!existing.empty())
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0)
+        return write_file(path, row);
+    if (st.st_size > 1024 * 1024)
         return write_file(path, existing + row);
-    return write_file(path, row);
+    std::ofstream out(path, std::ios::app);
+    if (!out)
+        return write_file(path, existing + row);
+    out << row;
+    return static_cast<bool>(out);
+}
+
+bool run_wait(const std::vector<std::string> &argv)
+{
+    if (argv.empty() || argv_uses_shell(argv))
+        return false;
+    std::vector<char *> ptrs;
+    ptrs.reserve(argv.size() + 1);
+    for (const std::string &arg : argv)
+        ptrs.push_back(const_cast<char *>(arg.c_str()));
+    ptrs.push_back(nullptr);
+    pid_t pid = 0;
+    if (posix_spawnp(&pid, argv[0].c_str(), nullptr, nullptr, ptrs.data(), environ) != 0)
+        return false;
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0)
+        return false;
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+bool apply_lid_choice(const std::string &detail)
+{
+    if (access("/usr/local/bin/up-apply-lid", X_OK) == 0)
+        return run_wait({"sudo", "-n", "/usr/local/bin/up-apply-lid", detail});
+    return run_wait({"up-apply-lid", detail});
 }
 
 // canonical_desk_mode lives with the bar. Reading still does not rewrite the file.
@@ -982,25 +1066,6 @@ std::vector<int> saved_desk_split(const std::string &folder, int outputs)
     }
     if (sum != desk_pool(outputs))
         return {};
-    return counts;
-}
-
-// One monitor gets 10. Two or more divide 20. The first remainder outputs get one extra.
-std::vector<int> even_desk_split(int outputs)
-{
-    std::vector<int> counts;
-    if (outputs <= 0)
-        return counts;
-    const int pool = desk_pool(outputs);
-    if (outputs > pool) {
-        for (int i = 0; i < outputs; ++i)
-            counts.push_back(i < pool ? 1 : 0);
-        return counts;
-    }
-    const int base = pool / outputs;
-    const int extra = pool % outputs;
-    for (int i = 0; i < outputs; ++i)
-        counts.push_back(i < extra ? base + 1 : base);
     return counts;
 }
 
@@ -1211,7 +1276,7 @@ std::string attach_desk(const std::string &screens, const std::string &home)
     const std::vector<std::string> outputs = desk_output_names(with_cells);
     std::vector<int> split = saved_desk_split(folder, static_cast<int>(outputs.size()));
     if (split.empty())
-        split = even_desk_split(static_cast<int>(outputs.size()));
+        split = equal_split(static_cast<int>(outputs.size()));
     if (with_cells.empty() || with_cells.back() != '}')
         return screens;
     std::string out = with_cells;
@@ -1243,7 +1308,7 @@ std::string attach_desk(const std::string &screens, const std::string &home)
 ShellRequest shell_request(const std::string &action, const std::string &detail, const std::string &home,
                            const std::string &up_root, const std::string &data_dirs)
 {
-    if (!request_action_ok(action) || !request_detail_ok(detail))
+    if (!request_action_ok(action) || !request_payload_ok(action, detail))
         return unknown_request();
     const std::string root = root_of(up_root);
     if (action == "launch-app") {
@@ -1272,8 +1337,6 @@ ShellRequest shell_request(const std::string &action, const std::string &detail,
             return unbound_request();
         return spawn_request({script_path(root, "font-chooser.sh"), "--font", detail});
     }
-    if (action == "select-wallpaper")
-        return spawn_request({"up-select-desktop-image"});
     if (action == "choose-wallpaper") {
         if (!detail.empty())
             return unbound_request();
@@ -1372,8 +1435,6 @@ ShellRequest shell_request(const std::string &action, const std::string &detail,
             return unbound_request();
         return spawn_request({"/usr/local/bin/up-desk", "mode", detail});
     }
-    if (action == "workspace-count")
-        return unbound_request();
     if (action == "monitor-keep") {
         if (detail.empty())
             return spawn_request({"/usr/local/bin/up-desk", "keep"});
@@ -1432,37 +1493,30 @@ ShellRequest shell_request(const std::string &action, const std::string &detail,
     if (action == "set-power-profile") {
         if (!one_of(detail, "performance", "balanced", "power-saver"))
             return unbound_request();
-        PowerSettings settings = load_power(home);
-        settings.profile = detail;
-        if (!save_power(home, settings))
-            return unbound_request();
         return spawn_request({"powerprofilesctl", "set", detail});
     }
     if (action == "set-lid") {
         if (!one_of(detail, "suspend", "lock", "ignore"))
             return unbound_request();
-        const std::string folder = config_up(home);
-        if (folder.empty())
-            return unbound_request();
-        PowerSettings settings = load_power(home);
-        settings.lid = detail;
-        if (!save_power(home, settings))
-            return unbound_request();
-        const std::string dropin = "[Login]\nHandleLidSwitch=" + detail + "\n";
-        if (!write_file(folder + "/power-lid.conf", dropin))
+        if (config_up(home).empty())
             return unbound_request();
         return internal_request(action, detail);
     }
     if (action == "set-lock-theme") {
         if (detail != "ink" && detail != "paper" && detail != "pine" && detail != "night" && detail != "clock")
             return unbound_request();
-        const std::string folder = config_up(home);
-        if (folder.empty() || !write_file(folder + "/lock-theme", detail + "\n"))
+        if (config_up(home).empty())
             return unbound_request();
         return internal_request(action, detail);
     }
-    if (action == "lock-now")
-        return spawn_request({"i3lock", "-c", lock_color(lock_theme_name(home))});
+    if (action == "lock-now") {
+        if (!home.empty()) {
+            const std::string helper = home + "/.local/bin/up-lock";
+            if (access(helper.c_str(), X_OK) == 0)
+                return spawn_request({helper, "now"});
+        }
+        return spawn_request({"i3lock", "--color=" + lock_color(lock_theme_name(home))});
+    }
     if (action == "ai-log") {
         const auto plus = detail.rfind('+');
         if (plus == std::string::npos || plus == 0)
@@ -1471,45 +1525,9 @@ ShellRequest shell_request(const std::string &action, const std::string &detail,
         int tokens = 0;
         if (!provider_ok(provider) || !parse_count(detail.substr(plus + 1), &tokens))
             return unbound_request();
-        const std::string folder = state_up(home);
-        if (folder.empty())
-            return unbound_request();
-        const std::string path = folder + "/ai-usage.json";
-        std::vector<LedgerEntry> entries = load_ledger(path);
-        if (entries.size() >= 400)
-            entries.erase(entries.begin(), entries.begin() + static_cast<std::ptrdiff_t>(entries.size() - 399));
-        LedgerEntry entry;
-        entry.time = static_cast<long long>(std::time(nullptr));
-        entry.provider = provider;
-        entry.tokens = tokens;
-        entries.push_back(entry);
-        if (!save_ledger(path, entries))
+        if (state_up(home).empty())
             return unbound_request();
         return internal_request(action, detail);
-    }
-    if (action == "monitor-primary") {
-        if (!screen_name_ok(detail))
-            return unbound_request();
-        return spawn_request({"xrandr", "--output", detail, "--primary"});
-    }
-    if (action == "monitor-save") {
-        const std::vector<ScreenOutput> outputs = parse_screens(capture_stdout({"xrandr", "--query"}));
-        if (outputs.empty())
-            return unbound_request();
-        const std::string folder = config_up(home);
-        if (folder.empty() || !write_file(folder + "/monitors/current.json", screens_json(outputs) + "\n"))
-            return unbound_request();
-        return internal_request(action, detail);
-    }
-    if (action == "monitor-apply") {
-        const std::string folder = config_up(home);
-        if (folder.empty())
-            return unbound_request();
-        const std::vector<std::string> argv = xrandr_apply_argv(
-            outputs_from_json(read_file(folder + "/monitors/current.json", 65536)));
-        if (argv.empty())
-            return unbound_request();
-        return spawn_request(argv);
     }
     if (action == "open-plugin") {
         if (detail != "menu" && !tool_page_name(detail))
@@ -1524,9 +1542,69 @@ ShellRequest shell_request(const std::string &action, const std::string &detail,
         return internal_request(action, detail);
     }
     if (action == "bar-move") {
-        if (!move_bar(home, detail))
+        const auto plus = detail.rfind('+');
+        if (plus == std::string::npos || plus == 0 || plus + 1 >= detail.size())
+            return unbound_request();
+        const std::string id = detail.substr(0, plus);
+        const std::string direction = detail.substr(plus + 1);
+        if (!bar_slot(id) || (direction != "left" && direction != "right") || config_root(home).empty())
             return unbound_request();
         return internal_request(action, detail);
     }
     return unknown_request();
+}
+
+bool commit_shell_write(const std::string &action, const std::string &detail, const std::string &home)
+{
+    if (action == "set-power-profile") {
+        if (!one_of(detail, "performance", "balanced", "power-saver"))
+            return false;
+        return true;
+    }
+    if (action == "set-lid") {
+        if (!one_of(detail, "suspend", "lock", "ignore"))
+            return false;
+        const std::string folder = config_up(home);
+        if (folder.empty())
+            return false;
+        if (!apply_lid_choice(detail))
+            return false;
+        PowerSettings settings = load_power(home);
+        settings.lid = detail;
+        if (!save_power(home, settings))
+            return false;
+        const std::string dropin = "[Login]\nHandleLidSwitch=" + detail + "\n";
+        return write_file(folder + "/power-lid.conf", dropin);
+    }
+    if (action == "set-lock-theme") {
+        if (detail != "ink" && detail != "paper" && detail != "pine" && detail != "night" && detail != "clock")
+            return false;
+        const std::string folder = config_up(home);
+        return !folder.empty() && write_file(folder + "/lock-theme", detail + "\n");
+    }
+    if (action == "ai-log") {
+        const auto plus = detail.rfind('+');
+        if (plus == std::string::npos || plus == 0)
+            return false;
+        const std::string provider = detail.substr(0, plus);
+        int tokens = 0;
+        if (!provider_ok(provider) || !parse_count(detail.substr(plus + 1), &tokens))
+            return false;
+        const std::string folder = state_up(home);
+        if (folder.empty())
+            return false;
+        const std::string path = folder + "/ai-usage.json";
+        std::vector<LedgerEntry> entries = load_ledger(path);
+        if (entries.size() >= 400)
+            entries.erase(entries.begin(), entries.begin() + static_cast<std::ptrdiff_t>(entries.size() - 399));
+        LedgerEntry entry;
+        entry.time = static_cast<long long>(std::time(nullptr));
+        entry.provider = provider;
+        entry.tokens = tokens;
+        entries.push_back(entry);
+        return save_ledger(path, entries);
+    }
+    if (action == "bar-move")
+        return move_bar(home, detail);
+    return true;
 }

@@ -440,6 +440,7 @@ void DockController::sample_time()
     time_ = time_now(++time_seq_);
     sample_zones();
     actions_.reap();
+    ensure_notify();
     publish();
 }
 
@@ -917,7 +918,19 @@ void DockController::scroll_workspace(int direction)
             mine.push_back(workspace);
         }
     }
-    actions_.show_workspace(pin_, workspace_scroll_index(mine, direction));
+    const int index = workspace_scroll_index(mine, direction);
+    if (index < 1)
+        return;
+    if (actions_.show_workspace(pin_, index))
+        return;
+    std::string name = std::to_string(index);
+    for (const I3Workspace &workspace : mine) {
+        if (workspace.index == index && !workspace.name.empty()) {
+            name = workspace.name;
+            break;
+        }
+    }
+    i3_.focus(name);
 }
 
 void DockController::close_popup()
@@ -1082,8 +1095,18 @@ bool DockController::nativeEventFilter(const QByteArray &eventType, void *messag
         relevant = notify->subCode == XCB_RANDR_NOTIFY_OUTPUT_CHANGE
             || notify->subCode == XCB_RANDR_NOTIFY_CRTC_CHANGE;
     }
-    if (relevant)
+    if (relevant) {
+        refresh_screens();
         apply();
+        publish();
+        if (open_slot_ == "monitors" || menu_slot_ == "monitors") {
+            JsRealm *realm = realm_for_slot("monitors");
+            if (realm != nullptr && realm->alive()) {
+                realm->show_card();
+                realm->draw_card();
+            }
+        }
+    }
     return false;
 }
 

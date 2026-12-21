@@ -240,31 +240,7 @@ function rebuild() {
       index += 1;
     }
   } else {
-    var first = rowsFor(page);
-    var rest = [];
-    collect("main", "", rest);
-    shown = [];
-    var lead = 0;
-    while (lead < first.length) {
-      shown.push(first[lead]);
-      lead += 1;
-    }
-    var extra = 0;
-    while (extra < rest.length) {
-      var row = rest[extra];
-      extra += 1;
-      if (row.quiet)
-        continue;
-      var dup = false;
-      var seen = 0;
-      while (seen < first.length) {
-        if (first[seen].label === row.label)
-          dup = true;
-        seen += 1;
-      }
-      if (!dup)
-        shown.push(row);
-    }
+    shown = rowsFor(page);
   }
   if (cursor >= shown.length)
     cursor = shown.length > 0 ? shown.length - 1 : 0;
@@ -519,10 +495,27 @@ function load(shell) {
       surface.invalidate();
     };
     surface.onPointer = function (event) {
-      if (!event || event.type !== "down")
+      if (!event)
+        return;
+      if (event.type === "wheel") {
+        var delta = event.delta;
+        if (delta < 0 && scroll + VISIBLE < shown.length)
+          scroll += 1;
+        else if (delta > 0 && scroll > 0)
+          scroll -= 1;
+        if (cursor < scroll)
+          cursor = scroll;
+        if (cursor >= scroll + VISIBLE)
+          cursor = scroll + VISIBLE - 1;
+        if (cursor >= shown.length)
+          cursor = shown.length > 0 ? shown.length - 1 : 0;
+        surface.invalidate();
+        return;
+      }
+      if (event.type !== "down" || event.button !== "left")
         return;
       var slot = Math.floor((event.y - HEADER) / ROW);
-      if (slot < 0 || scroll + slot >= shown.length)
+      if (slot < 0 || slot >= VISIBLE || scroll + slot >= shown.length)
         return;
       cursor = scroll + slot;
       try {

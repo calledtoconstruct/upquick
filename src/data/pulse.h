@@ -19,7 +19,6 @@ public:
 
     const VolumeSink &sink() const;
     bool pending() const;
-    bool failed() const;
     std::uint64_t generation() const;
 
 private:

@@ -107,13 +107,6 @@ void UpQuickSurface::set_theme(const std::string &background, const std::string 
         update();
 }
 
-void UpQuickSurface::set_content_fill(const std::string &hex)
-{
-    fill_ = color_from(hex, fill_);
-    if (widget_mapped_)
-        update();
-}
-
 void UpQuickSurface::set_cached_frame(QImage image, bool replace, bool urgent)
 {
     if (replace && !image.isNull())
@@ -125,11 +118,6 @@ void UpQuickSurface::set_cached_frame(QImage image, bool replace, bool urgent)
 bool UpQuickSurface::popup_mapped() const
 {
     return widget_mapped_;
-}
-
-const std::string &UpQuickSurface::owner_module() const
-{
-    return owner_;
 }
 
 xcb_connection_t *UpQuickSurface::connection() const

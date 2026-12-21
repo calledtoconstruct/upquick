@@ -1027,7 +1027,8 @@ void check_screen_workspaces()
     expect_int(mirror_primary.base, 1, "a mirrored primary still starts at 1", __LINE__);
     expect_int(mirror_primary.count, 10, "mirrored screens share one pool of 10", __LINE__);
     const DeskPlace mirror_clone = desk_place_for_screen(mirror_screens, "Virtual-2");
-    expect_int(mirror_clone.base, 0, "a mirrored clone does not own a second workspace group", __LINE__);
+    expect_int(mirror_clone.base, 1, "a mirrored clone shares the kept screen's workspace group", __LINE__);
+    expect_int(mirror_clone.count, 10, "a mirrored clone keeps the shared pool of 10", __LINE__);
 
     expect_str(mix_hex("#cdd6f4", "#1e1e2e", 55), "#6d7187", "empty text is slightly dimmed", __LINE__);
     expect_str(mix_hex("#89b4fa", "#1e1e2e", 30), "#6987bd", "an empty highlight is a quieter accent",

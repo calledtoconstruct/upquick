@@ -32,7 +32,6 @@ struct MotionFrame {
 class PopupMotion {
 public:
     MotionPhase phase() const;
-    bool mapped() const;
     bool running() const;
     bool has_pending() const;
     MotionIntent pending_intent() const;

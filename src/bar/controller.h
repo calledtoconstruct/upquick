@@ -112,6 +112,9 @@ private:
     void apply_background();
     int current_background_index() const;
     void finish_shell_request(const std::string &action, const std::string &detail);
+    void await_command_refresh(const std::string &action, int budget_ms);
+    void poll_command_refresh();
+    void finish_command_refresh();
     void ensure_notify();
     void read_notify();
 
@@ -221,4 +224,6 @@ private:
     bool pick_waiting_ = false;
     QProcess *notify_ = nullptr;
     std::string notify_buf_;
+    std::string pending_refresh_;
+    int pending_refresh_ms_ = 0;
 };

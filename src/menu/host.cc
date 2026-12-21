@@ -82,8 +82,16 @@ void DockController::refresh_screens()
 
 void DockController::sample_bluetooth()
 {
-    if (open_slot_ == "bluetooth" || menu_slot_ == "bluetooth")
+    if (open_slot_ == "bluetooth" || menu_slot_ == "bluetooth") {
+        refresh_bluetooth();
+        publish();
+        JsRealm *realm = realm_for_slot("bluetooth");
+        if (realm != nullptr) {
+            realm->show_card();
+            realm->draw_card();
+        }
         return;
+    }
     bluetooth_cache_ = bluetooth_json(capture_stdout({"bluetoothctl", "show"}), "", "");
     if (bluetooth_cache_.empty())
         bluetooth_cache_ = "{\"available\":false,\"powered\":false,\"devices\":[]}";
@@ -356,26 +364,17 @@ void DockController::finish_shell_request(const std::string &action, const std::
         return;
     }
     if (action == "bluetooth-power" || action == "bluetooth-connect" || action == "bluetooth-disconnect") {
-        actions_.wait_children();
-        refresh_bluetooth();
-        JsRealm *realm = realm_for_slot("bluetooth");
-        if (realm != nullptr && (open_slot_ == "bluetooth" || menu_slot_ == "bluetooth")) {
-            realm->show_card();
-            realm->draw_card();
-        }
+        await_command_refresh(action, 15000);
         return;
     }
     if (action == "monitor-keep" || action == "monitor-place" || action == "monitor-enable"
         || action == "monitor-revert" || action == "monitor-role" || action == "display-scale"
         || action == "workspace-mode") {
-        actions_.wait_children(10000);
-        refresh_screens();
-        publish();
-        JsRealm *realm = realm_for_slot("monitors");
-        if (realm != nullptr && (open_slot_ == "monitors" || menu_slot_ == "monitors")) {
-            realm->show_card();
-            realm->draw_card();
-        }
+        await_command_refresh(action, 15000);
+        return;
+    }
+    if (action == "set-power-profile") {
+        await_command_refresh(action, 5000);
         return;
     }
     if (action == "open-plugin" || action == "bluetooth") {
@@ -410,15 +409,75 @@ void DockController::finish_shell_request(const std::string &action, const std::
         close_menu();
 }
 
+void DockController::await_command_refresh(const std::string &action, int budget_ms)
+{
+    pending_refresh_ = action;
+    pending_refresh_ms_ = budget_ms;
+    poll_command_refresh();
+}
+
+void DockController::poll_command_refresh()
+{
+    if (pending_refresh_.empty() || bar_ == nullptr)
+        return;
+    actions_.reap();
+    if (actions_.last_spawn_running() && pending_refresh_ms_ > 0) {
+        pending_refresh_ms_ -= 50;
+        QTimer::singleShot(50, static_cast<QObject *>(bar_), [this]() { poll_command_refresh(); });
+        return;
+    }
+    finish_command_refresh();
+}
+
+void DockController::finish_command_refresh()
+{
+    const std::string action = pending_refresh_;
+    pending_refresh_.clear();
+    pending_refresh_ms_ = 0;
+    if (action == "bluetooth-power" || action == "bluetooth-connect" || action == "bluetooth-disconnect") {
+        refresh_bluetooth();
+        JsRealm *realm = realm_for_slot("bluetooth");
+        if (realm != nullptr && (open_slot_ == "bluetooth" || menu_slot_ == "bluetooth")) {
+            realm->show_card();
+            realm->draw_card();
+        }
+        return;
+    }
+    if (action == "set-power-profile") {
+        publish();
+        JsRealm *realm = realm_for_slot("power");
+        if (realm != nullptr && (open_slot_ == "power" || menu_slot_ == "power")) {
+            realm->show_card();
+            realm->draw_card();
+        }
+        return;
+    }
+    refresh_screens();
+    publish();
+    JsRealm *realm = realm_for_slot("monitors");
+    if (realm != nullptr && (open_slot_ == "monitors" || menu_slot_ == "monitors")) {
+        realm->show_card();
+        realm->draw_card();
+    }
+}
+
 void DockController::ensure_notify()
 {
-    if (notify_ != nullptr || bar_ == nullptr)
+    if (bar_ == nullptr)
         return;
-    notify_ = new QProcess(static_cast<QObject *>(bar_));
-    QObject::connect(notify_, &QProcess::readyReadStandardOutput, static_cast<QObject *>(bar_), [this]() {
-        read_notify();
-    });
-    notify_->start("dbus-monitor", {"--session", "interface=org.freedesktop.Notifications,member=Notify"});
+    if (notify_ == nullptr) {
+        notify_ = new QProcess(static_cast<QObject *>(bar_));
+        QObject::connect(notify_, &QProcess::readyReadStandardOutput, static_cast<QObject *>(bar_), [this]() {
+            read_notify();
+        });
+        QObject::connect(notify_, &QProcess::finished, static_cast<QObject *>(bar_), [this]() {
+            if (notify_ != nullptr)
+                notify_->start("dbus-monitor",
+                               {"--session", "interface=org.freedesktop.Notifications,member=Notify"});
+        });
+    }
+    if (notify_->state() == QProcess::NotRunning)
+        notify_->start("dbus-monitor", {"--session", "interface=org.freedesktop.Notifications,member=Notify"});
 }
 
 void DockController::read_notify()
@@ -520,7 +579,7 @@ void DockController::apply_background()
 {
     if (!background_open_ || background_index_ < 0 || background_index_ >= static_cast<int>(backgrounds_.size()))
         return;
-    const std::string name = backgrounds_[static_cast<std::size_t>(background_index_)].name;
+    const std::string name = backgrounds_[static_cast<std::size_t>(background_index_)].path;
     const char *data = std::getenv("XDG_DATA_DIRS");
     const ShellRequest request = shell_request(
         "apply-wallpaper", name, passwd_home(), up_root_path(), data == nullptr ? std::string() : std::string(data));
@@ -545,7 +604,7 @@ void DockController::open_background_chooser()
         while (!line.empty() && (line.back() == ' ' || line.back() == '\r'))
             line.pop_back();
         const std::string name = base_name(line);
-        if (!line.empty() && line[0] == '/' && file_readable(line) && request_detail_ok(name) && name != "."
+        if (!line.empty() && line[0] == '/' && file_readable(line) && name != "." && name != ".."
             && images.size() < 64) {
             QImage image = load_background_file(QString::fromStdString(line));
             if (!image.isNull())

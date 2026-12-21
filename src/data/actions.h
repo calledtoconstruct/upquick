@@ -84,9 +84,11 @@ public:
     // Internal records and does not spawn.
     bool request(const ShellRequest &req);
     void reap();
-    // Waits up to one second for spawned children. A leftover child is killed.
+    // True when the most recent spawn is still running.
+    bool last_spawn_running();
+    // Waits up to one second for spawned children. A leftover child is left running.
     void wait_children();
-    // Waits up to `milliseconds` for spawned children. A leftover child is killed.
+    // Waits up to `milliseconds` for spawned children. A leftover child is left running.
     void wait_children(int milliseconds);
 
 private:
@@ -94,4 +96,5 @@ private:
 
     std::map<std::string, std::vector<std::string>> replacements_;
     std::vector<int> child_pids_;
+    int last_pid_ = -1;
 };

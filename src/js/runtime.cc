@@ -1,5 +1,6 @@
 #include "js/runtime.h"
 
+#include "data/requests.h"
 #include "data/theme.h"
 
 #include <quickjs.h>
@@ -816,7 +817,7 @@ extern "C" JSValue js_shell_request(JSContext *ctx, JSValueConst, int argc, JSVa
             return JS_EXCEPTION;
         detail.assign(extra);
         JS_FreeCString(ctx, extra);
-        if (!request_detail_ok(detail))
+        if (!request_payload_ok(action, detail))
             return throw_named(ctx, "CommandArgs");
     }
     const char *root_env = std::getenv("UP_ROOT");
@@ -830,6 +831,8 @@ extern "C" JSValue js_shell_request(JSContext *ctx, JSValueConst, int argc, JSVa
         return throw_named(ctx, "CommandUnbound");
     if (!state->allow_command(action))
         return throw_named(ctx, "CommandRate");
+    if (!commit_shell_write(action, detail, state->home))
+        return throw_named(ctx, "CommandUnbound");
     state->note_command(true);
     const bool ok = state->actions->request(request);
     if (ok && state->request_fn)

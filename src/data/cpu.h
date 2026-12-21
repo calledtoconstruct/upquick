@@ -17,7 +17,6 @@ struct CpuSnapshot {
 };
 
 CpuSnapshot cpu_from_percent(int percent, std::uint64_t seq);
-CpuSnapshot cpu_unavailable(std::uint64_t seq);
 int cpu_percent_delta(const CpuTimes &previous, const CpuTimes &next);
 CpuTimes read_cpu_times();
 std::string cpu_json(const CpuSnapshot &snapshot);

@@ -28,15 +28,6 @@ CpuSnapshot cpu_from_percent(int percent, std::uint64_t seq)
     return snapshot;
 }
 
-CpuSnapshot cpu_unavailable(std::uint64_t seq)
-{
-    CpuSnapshot snapshot;
-    snapshot.seq = seq;
-    snapshot.available = false;
-    snapshot.reason = "unavailable";
-    return snapshot;
-}
-
 int cpu_percent_delta(const CpuTimes &previous, const CpuTimes &next)
 {
     if (!previous.ok || !next.ok || next.total < previous.total || next.idle < previous.idle)

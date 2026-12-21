@@ -4,20 +4,32 @@ var HEADER = 36;
 var ROW = 28;
 var cursor = 0;
 var rows = [];
+var shown = "";
 var shellApi = null;
 
 function loadRows() {
   rows = [];
+  shown = "";
   try {
     var usage = shellApi.data.get("ai");
-    var list = usage && usage.rows ? usage.rows : [];
+    var list = usage && usage.rows ? usage.rows.slice() : [];
+    list.sort(function (left, right) {
+      var a = Number(left && left.tokens) || 0;
+      var b = Number(right && right.tokens) || 0;
+      if (a !== b)
+        return b - a;
+      return String(left && left.provider).localeCompare(String(right && right.provider));
+    });
     var index = 0;
     while (index < list.length && rows.length < 8) {
-      rows.push({ label: String(list[index].provider) + ": " + String(list[index].tokens), action: "", detail: "" });
+      var label = String(list[index].provider) + ": " + String(list[index].tokens);
+      rows.push({ label: label, action: "", detail: "" });
+      shown += label + "\n";
       index += 1;
     }
   } catch (error) {
     rows = [];
+    shown = "";
   }
   if (!rows.length)
     rows.push({ label: "No AI use recorded in the last 7 days", action: "", detail: "" });
@@ -92,7 +104,27 @@ function load(shell) {
       }
       surface.invalidate();
     };
+    surface.onPointer = function (event) {
+      if (!event || event.type !== "up" || event.button !== "left")
+        return;
+      var y = event.y;
+      if (typeof y !== "number" || y !== y)
+        return;
+      var slot = Math.floor((y - HEADER) / ROW);
+      if (slot < 0 || slot >= rows.length || slot >= 9)
+        return;
+      cursor = slot;
+      if (rows[slot] && rows[slot].action === "open-plugin") {
+        try {
+          shellApi.request("open-plugin", "menu");
+        } catch (error) {
+          void error;
+        }
+      }
+      surface.invalidate();
+    };
     surface.onDraw = function (ctx) {
+      loadRows();
       paint(ctx);
     };
   };

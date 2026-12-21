@@ -387,11 +387,6 @@ std::string themes_json(const std::vector<std::string> &names)
     return writer.str();
 }
 
-std::vector<std::string> font_choices()
-{
-    return std::vector<std::string>(std::begin(kFonts), std::end(kFonts));
-}
-
 bool font_choice(const std::string &name)
 {
     for (const char *font : kFonts) {
@@ -556,8 +551,12 @@ std::vector<ScreenOutput> parse_screens(const std::string &xrandr)
             const int matched = std::sscanf(row.c_str() + mode_at, "%dx%d%c%d%c%d", &width, &height, &mark_x, &x,
                                              &mark_plus_a, &y);
             if (matched != 6 || (mark_x != '+' && mark_x != '-') || (mark_plus_a != '+' && mark_plus_a != '-')
-                || width <= 0 || height <= 0)
+                || width <= 0 || height <= 0) {
+                output.enabled = false;
+                outputs.push_back(std::move(output));
+                current = static_cast<int>(outputs.size()) - 1;
                 continue;
+            }
             if (mark_x == '-')
                 x = -x;
             if (mark_plus_a == '-')
@@ -780,28 +779,6 @@ bool screen_name_ok(const std::string &name)
     return true;
 }
 
-std::vector<std::string> xrandr_apply_argv(const std::vector<ScreenOutput> &outputs)
-{
-    std::vector<std::string> argv = {"xrandr"};
-    for (const ScreenOutput &output : outputs) {
-        if (!screen_name_ok(output.name) || output.mode.empty())
-            continue;
-        argv.push_back("--output");
-        argv.push_back(output.name);
-        argv.push_back("--mode");
-        argv.push_back(output.mode);
-        argv.push_back("--pos");
-        argv.push_back(std::to_string(output.x) + "x" + std::to_string(output.y));
-        argv.push_back("--rotate");
-        argv.push_back("normal");
-        if (output.primary)
-            argv.push_back("--primary");
-    }
-    if (argv.size() == 1)
-        return {};
-    return argv;
-}
-
 std::string pick_json(const std::string &title, const std::vector<std::string> &rows)
 {
     JsonWriter writer;
@@ -867,7 +844,7 @@ std::string capture_stdout(const std::vector<std::string> &argv)
         return {};
     }
     std::string out;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     bool timed_out = false;
     for (;;) {
         const auto now = std::chrono::steady_clock::now();
@@ -905,5 +882,7 @@ std::string capture_stdout(const std::vector<std::string> &argv)
         kill(pid, SIGKILL);
     int status = 0;
     waitpid(pid, &status, 0);
+    if (timed_out)
+        return {};
     return out;
 }

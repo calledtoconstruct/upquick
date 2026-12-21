@@ -47,7 +47,6 @@ public:
     void set_place(const PopupPlace &place);
     void set_bar_window(xcb_window_t window);
     void set_theme(const std::string &background, const std::string &accent);
-    void set_content_fill(const std::string &hex);
     // replace is false when onDraw throws: the last frame stays, and the stripe is shown.
     void set_cached_frame(QImage image, bool replace, bool urgent);
 
@@ -60,7 +59,6 @@ public:
     void unmap_popup();
 
     bool popup_mapped() const;
-    const std::string &owner_module() const;
 
     bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *result) override;
 

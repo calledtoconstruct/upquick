@@ -14,6 +14,7 @@ var enableds = {};
 var arrangement = "";
 var shown = "";
 var pending = false;
+var awaiting = false;
 var stagedRole = "";
 var stagedPlace = false;
 var stagedEnabled = false;
@@ -22,6 +23,7 @@ var placeError = "";
 var shift = "";
 var cursor = 0;
 var targets = [];
+var fresh = true;
 var shellApi = null;
 
 var SCALES = ["1", "1.25", "1.6", "2", "3", "4"];
@@ -46,18 +48,23 @@ function outputList() {
 function chosen(outputs) {
   var index = 0;
   var first = "";
+  var primary = "";
+  var found = false;
   while (index < outputs.length) {
     var output = outputs[index];
     var name = output && typeof output.name === "string" ? output.name : "";
     if (name && !first)
       first = name;
     if (name && name === selected)
-      return name;
-    if (output && output.primary === true && name && !selected)
-      return name;
+      found = true;
+    if (output && output.primary === true && name && !primary)
+      primary = name;
     index += 1;
   }
-  return selected && !first ? "" : (selected || first);
+  if (found)
+    return selected;
+  selected = "";
+  return primary || first;
 }
 
 function canonicalMode(value) {
@@ -172,7 +179,8 @@ function roleOf(outputs) {
   var same = true;
   index = 1;
   while (index < boxes.length) {
-    if (Math.abs(boxes[index].x - boxes[0].x) > 2 || Math.abs(boxes[index].y - boxes[0].y) > 2)
+    if (Math.abs(boxes[index].x - boxes[0].x) > 2 || Math.abs(boxes[index].y - boxes[0].y) > 2
+        || Math.abs(boxes[index].w - boxes[0].w) > 2 || Math.abs(boxes[index].h - boxes[0].h) > 2)
       same = false;
     index += 1;
   }
@@ -185,42 +193,13 @@ function roleNow(outputs) {
   return roleOf(outputs);
 }
 
-function clusterIndex(values, value) {
-  var uniq = [];
-  var i = 0;
-  while (i < values.length) {
-    var found = false;
-    var j = 0;
-    while (j < uniq.length) {
-      if (Math.abs(uniq[j] - values[i]) <= 2)
-        found = true;
-      j += 1;
-    }
-    if (!found)
-      uniq.push(values[i]);
-    i += 1;
-  }
-  uniq.sort(function (a, b) { return a - b; });
-  var slot = 0;
-  i = 0;
-  while (i < uniq.length) {
-    if (Math.abs(uniq[i] - value) <= 2)
-      slot = i;
-    i += 1;
-  }
-  if (uniq.length <= 1)
-    return 1;
-  if (uniq.length === 2)
-    return slot === 0 ? 0 : 2;
-  if (slot > 2)
-    return 2;
-  return slot;
-}
-
 function cellFromGeometry(name, outputs) {
   var mine = null;
-  var xs = [];
-  var ys = [];
+  var minx = 0;
+  var miny = 0;
+  var maxr = 0;
+  var maxb = 0;
+  var first = true;
   var index = 0;
   while (index < outputs.length) {
     var output = outputs[index];
@@ -228,19 +207,50 @@ function cellFromGeometry(name, outputs) {
     if (snapshotEnabled(output)) {
       var box = metrics(output);
       if (box) {
-        xs.push(box.x);
-        ys.push(box.y);
+        if (first) {
+          minx = box.x;
+          miny = box.y;
+          maxr = box.x + box.w;
+          maxb = box.y + box.h;
+          first = false;
+        } else {
+          if (box.x < minx)
+            minx = box.x;
+          if (box.y < miny)
+            miny = box.y;
+          if (box.x + box.w > maxr)
+            maxr = box.x + box.w;
+          if (box.y + box.h > maxb)
+            maxb = box.y + box.h;
+        }
         if (outputName === name)
-          mine = { x: box.x, y: box.y };
+          mine = box;
       }
     }
     index += 1;
   }
-  if (!mine)
+  if (!mine || first)
     return "";
-  var col = clusterIndex(xs, mine.x);
-  var row = clusterIndex(ys, mine.y);
-  return CELLS[row * 3 + col];
+  var bw = maxr - minx;
+  var bh = maxb - miny;
+  if (bw < 1)
+    bw = 1;
+  if (bh < 1)
+    bh = 1;
+  var cx = mine.x + Math.floor(mine.w / 2);
+  var cy = mine.y + Math.floor(mine.h / 2);
+  var col = "";
+  var row = "";
+  if ((cx - minx) * 3 < bw)
+    col = "w";
+  else if ((cx - minx) * 3 >= bw * 2)
+    col = "e";
+  if ((cy - miny) * 3 < bh)
+    row = "n";
+  else if ((cy - miny) * 3 >= bh * 2)
+    row = "s";
+  var cell = row + col;
+  return cell || "c";
 }
 
 function firstEmpty(taken) {
@@ -488,6 +498,14 @@ function buildTargets(outputs) {
   else
     shown = name + " " + mode + " " + (scaleOf(outputs, name) || "-") + " " + (placeOf(name, outputs) || "-") + " "
       + (roleNow(outputs) || "-");
+  if (cursor >= targets.length)
+    cursor = targets.length > 0 ? targets.length - 1 : 0;
+  if (cursor < 0)
+    cursor = 0;
+}
+
+function focusCurrentScale(outputs) {
+  var name = chosen(outputs);
   var wanted = "scale-1.25";
   var marked = scaleOf(outputs, name);
   if (marked)
@@ -530,6 +548,44 @@ function loadDesk() {
     void error;
   }
   buildTargets(outputList());
+  if (fresh) {
+    focusCurrentScale(outputList());
+    fresh = false;
+  }
+}
+
+function refreshDesk() {
+  if (awaiting) {
+    awaiting = false;
+    pending = false;
+    loadDesk();
+    return;
+  }
+  if (!pending) {
+    loadDesk();
+    return;
+  }
+  try {
+    var screens = screensSnap();
+    if (screens)
+      mode = canonicalMode(screens.mode);
+    if (screens && typeof screens.placeError === "string")
+      placeError = screens.placeError;
+  } catch (error) {
+    void error;
+  }
+  buildTargets(outputList());
+}
+
+function dropStaged() {
+  pending = false;
+  awaiting = false;
+  clearStaged();
+  places = {};
+  enableds = {};
+  arrangement = "";
+  scales = {};
+  fresh = true;
 }
 
 function clearStaged() {
@@ -614,44 +670,42 @@ function ask(target) {
     return;
   if (target.action === "monitor-revert") {
     try {
-      shellApi.request("monitor-revert");
+      var reverted = shellApi.request("monitor-revert");
+      if (!(reverted && reverted.ok))
+        return;
     } catch (error) {
       void error;
+      return;
     }
-    clearStaged();
-    pending = false;
-    loadDesk();
+    awaiting = true;
     return;
   }
   if (target.action === "monitor-keep") {
     var plan = planOf();
-    clearStaged();
-    places = {};
-    enableds = {};
-    arrangement = "";
-    pending = false;
-    if (plan) {
-      try {
-        shellApi.request("monitor-keep", plan);
-      } catch (error) {
-        void error;
-      }
+    try {
+      var kept = plan ? shellApi.request("monitor-keep", plan) : shellApi.request("monitor-keep");
+      if (!(kept && kept.ok))
+        return;
+    } catch (error) {
+      void error;
+      return;
     }
-    loadDesk();
+    awaiting = true;
     return;
   }
   var deferred = target.action === "cell-place" || target.action === "monitor-role"
     || target.action === "enabled-toggle";
-  remember(target);
-  if (!deferred && target.action !== "select") {
-    try {
-      if (target.detail)
-        shellApi.request(target.action, target.detail);
-      else
-        shellApi.request(target.action);
-    } catch (error) {
-      void error;
-    }
+  if (deferred || target.action === "select") {
+    remember(target);
+    buildTargets(outputList());
+    return;
+  }
+  try {
+    var sent = target.detail ? shellApi.request(target.action, target.detail) : shellApi.request(target.action);
+    if (sent && sent.ok)
+      remember(target);
+  } catch (error) {
+    void error;
   }
   buildTargets(outputList());
 }
@@ -748,7 +802,10 @@ function load(shell) {
   shell.onSurface = function (surface) {
     surface.requestSize({ width: WIDTH, height: HEIGHT });
     surface.onShow = function () {
-      loadDesk();
+      refreshDesk();
+    };
+    surface.onHide = function () {
+      dropStaged();
     };
     surface.onKey = function (event) {
       var key = event && event.key ? event.key : "";

@@ -10,11 +10,6 @@ MotionPhase PopupMotion::phase() const
     return phase_;
 }
 
-bool PopupMotion::mapped() const
-{
-    return mapped_;
-}
-
 bool PopupMotion::running() const
 {
     return phase_ == MotionPhase::Revealing || phase_ == MotionPhase::Resizing

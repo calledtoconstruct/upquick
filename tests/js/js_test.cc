@@ -12,12 +12,17 @@
 #include <QImage>
 #include <QImageReader>
 
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <string>
 #include <vector>
+
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 static_assert(JS_EVAL_TYPE_GLOBAL == 0, "JS_EVAL_TYPE_GLOBAL");
 static_assert(JS_EVAL_TYPE_MODULE == (1 << 0), "JS_EVAL_TYPE_MODULE");
@@ -884,8 +889,8 @@ void check_monitors_card()
     expect(actions.recorded.size() == 2
                && same_argv(actions.recorded[1], {"/usr/local/bin/up-desk", "commit", "place eDP-1 w"}),
            "keep places the selected output", __LINE__);
-    expect_str(realm.global_string("shown"), "eDP-1 separate 1 c extend",
-               "keep paints the snapshot cell again", __LINE__);
+    expect_str(realm.global_string("shown"), "eDP-1 separate 1 w extend",
+               "keep leaves the staged place until the desk finishes", __LINE__);
     const std::size_t before = actions.recorded.size();
     realm.pointer_card("up", "left", 40, 8, 0);
     expect(actions.recorded.size() == before, "a click on the title does nothing", __LINE__);
@@ -943,8 +948,8 @@ void check_monitors_card()
     expect(rejected_actions.recorded.size() == 1
                && same_argv(rejected_actions.recorded[0], {"/usr/local/bin/up-desk", "commit", "place eDP-1 c"}),
            "keep on a rejected card still commits the staged place", __LINE__);
-    expect_str(rejected.global_string("shown"), "eDP-1 separate 1 w extend",
-               "keep after a rejection paints the snapshot cell", __LINE__);
+    expect_str(rejected.global_string("shown"), "eDP-1 separate 1 c extend",
+               "keep after a rejection leaves the staged place", __LINE__);
     expect(rejected.global_string("notice").find("eDP-1 cannot fit in c") != std::string::npos,
            "the rejection line stays under the grid", __LINE__);
     rejected.draw_card();
@@ -972,10 +977,10 @@ void check_monitors_card()
     expect(revert_actions.recorded.size() == 1
                && same_argv(revert_actions.recorded[0], {"/usr/local/bin/up-desk", "revert"}),
            "revert records one spawn of the desk tool", __LINE__);
-    expect_str(revert.global_string("shown"), "eDP-1 separate 1 c extend",
-               "revert paints the snapshot cell again", __LINE__);
+    expect_str(revert.global_string("shown"), "eDP-1 separate 1 w extend",
+               "revert leaves the staged place until the desk finishes", __LINE__);
     revert.pointer_card("up", "left", 280, 305, 0);
-    expect(revert_actions.recorded.size() == 1, "revert clears the staged layout", __LINE__);
+    expect(revert_actions.recorded.size() == 2, "revert can be asked again while the desk is finishing", __LINE__);
     revert.draw_card();
 }
 
@@ -1098,6 +1103,13 @@ void check_bluetooth_edges()
     const std::size_t painted = capped.recorded.size();
     cap.pointer_card("up", "left", 40, 302, 0);
     expect(capped.recorded.size() == painted, "the tenth device row is not painted", __LINE__);
+    cap.key_card("Down");
+    cap.key_card("Down");
+    cap.key_card("Down");
+    cap.key_card("Return");
+    expect(capped.recorded.size() == painted + 1
+               && same_argv(capped.recorded.back(), {"internal", "open-plugin", "menu"}),
+           "down past the painted rows reaches Back", __LINE__);
 
     ActionRunner keys;
     keys.hook = ignore_spawn;
@@ -1341,10 +1353,10 @@ void check_monitor_current_settings()
     expect(!realm.begin_card().closed, "current monitor card opens", __LINE__);
     realm.note_opened();
     realm.show_card();
-    expect_str(realm.global_string("shown"), "eDP-1 separate 1 w extend",
+    expect_str(realm.global_string("shown"), "eDP-1 separate 1 c extend",
                "the primary screen shows its current layout", __LINE__);
-    realm.pointer_card("up", "left", 392, 123, 0);
-    expect_str(realm.global_string("shown"), "HDMI-1 separate 2 e extend",
+    realm.pointer_card("up", "left", 392, 97, 0);
+    expect_str(realm.global_string("shown"), "HDMI-1 separate 2 ne extend",
                "the other screen shows its own scale, side, and role", __LINE__);
     realm.pointer_card("up", "left", 278, 235, 0);
     expect(!actions.recorded.empty()
@@ -1467,8 +1479,13 @@ void check_wallpaper_request()
            "apply-wallpaper passes the image name", __LINE__);
     if (!apply.argv.empty())
         expect(apply.argv[0] == "up-select-desktop-image", "apply-wallpaper uses the desktop image command", __LINE__);
-    const ShellRequest slash = shell_request("apply-wallpaper", "dark/001.jpg", "/tmp", "/up", "");
-    expect(slash.kind == RequestKind::Unknown, "a path is not an image name", __LINE__);
+    const ShellRequest slash = shell_request("apply-wallpaper", "/usr/share/backgrounds/up/001.jpg", "/tmp", "/up", "");
+    expect(slash.kind == RequestKind::Spawn && slash.argv.size() == 3
+               && slash.argv[2] == "/usr/share/backgrounds/up/001.jpg",
+           "apply-wallpaper keeps the full image path", __LINE__);
+    const ShellRequest relative = shell_request("apply-wallpaper", "dark/001.jpg", "/tmp", "/up", "");
+    expect(relative.kind == RequestKind::Spawn && relative.argv.size() == 3 && relative.argv[2] == "dark/001.jpg",
+           "apply-wallpaper keeps a relative image path", __LINE__);
     const ShellRequest blank = shell_request("apply-wallpaper", "", "/tmp", "/up", "");
     expect(blank.kind == RequestKind::Unbound, "apply-wallpaper needs an image name", __LINE__);
 }
@@ -1597,6 +1614,649 @@ void check_background_orientation()
     QImageReader::setAllocationLimit(1);
 }
 
+void check_menu_pointer_and_wheel()
+{
+    const std::string source = menu_plugin();
+    expect(!source.empty(), "menu plugin source is readable", __LINE__);
+    if (source.empty())
+        return;
+    ActionRunner actions;
+    actions.hook = ignore_spawn;
+    JsRealm realm("menu", "menu");
+    realm.bind_actions(&actions, "/tmp");
+    realm.bind_snapshot([](const std::string &name) {
+        if (name == "menu-page")
+            return std::string("{\"page\":\"setup\"}");
+        if (name == "apps") {
+            std::string json = "{\"apps\":[";
+            for (int i = 0; i < 12; ++i) {
+                if (i != 0)
+                    json += ',';
+                json += "{\"id\":\"app-" + std::to_string(i) + "\",\"name\":\"App " + std::to_string(i) + "\"}";
+            }
+            json += "]}";
+            return json;
+        }
+        if (name == "themes")
+            return std::string("{\"themes\":[]}");
+        if (name == "fonts")
+            return std::string("{\"fonts\":[]}");
+        if (name == "keys")
+            return std::string("{\"keys\":[]}");
+        if (name == "pick")
+            return std::string("{\"title\":\"\",\"rows\":[]}");
+        if (name == "theme")
+            return std::string("{\"source\":\"theme\",\"seq\":1,\"available\":true,\"background\":\"#1e1e2e\","
+                               "\"foreground\":\"#cdd6f4\",\"accent\":\"#89b4fa\",\"urgent\":\"#f38ba8\","
+                               "\"fontSize\":13}");
+        return std::string();
+    });
+    realm.bind_grant([](double width, double height, bool) {
+        JsGrant grant;
+        grant.width = static_cast<int>(width);
+        grant.height = static_cast<int>(height);
+        return grant;
+    });
+    expect(realm.start(source, "main.js", {}) == JsStart::Ready, "menu loads for pointer edges", __LINE__);
+    expect(!realm.begin_card().closed, "menu opens for pointer edges", __LINE__);
+    realm.note_opened();
+    realm.show_card();
+    realm.pointer_card("down", "right", 40, 78, 0);
+    expect(actions.recorded.empty(), "a right press does not open a setup row", __LINE__);
+    realm.pointer_card("down", "left", 40, 288, 0);
+    expect(actions.recorded.empty(), "a click below the ninth painted row does nothing", __LINE__);
+    expect_str(realm.global_string("scroll"), "0", "the setup list starts at the first row", __LINE__);
+    realm.pointer_card("wheel", nullptr, 40, 80, -120);
+    expect_str(realm.global_string("scroll"), "1", "the wheel scrolls the setup list", __LINE__);
+}
+
+void check_bar_order_follows_move()
+{
+    const std::string source = plugin_source("bar-order");
+    expect(!source.empty(), "bar-order plugin source is readable", __LINE__);
+    if (source.empty())
+        return;
+    std::vector<std::string> order = {"cpu", "memory", "filesystem"};
+    ActionRunner actions;
+    actions.hook = [](const std::vector<std::string> &argv, void *user) {
+        auto *rows = static_cast<std::vector<std::string> *>(user);
+        if (rows == nullptr || argv.size() < 3 || argv[1] != "bar-move")
+            return;
+        const auto plus = argv[2].rfind('+');
+        if (plus == std::string::npos)
+            return;
+        const std::string id = argv[2].substr(0, plus);
+        const std::string direction = argv[2].substr(plus + 1);
+        int index = -1;
+        for (std::size_t i = 0; i < rows->size(); ++i) {
+            if ((*rows)[i] == id)
+                index = static_cast<int>(i);
+        }
+        if (direction == "right" && index >= 0 && index + 1 < static_cast<int>(rows->size()))
+            std::swap((*rows)[static_cast<std::size_t>(index)], (*rows)[static_cast<std::size_t>(index + 1)]);
+    };
+    actions.hook_user = &order;
+    JsRealm realm("bar-order", "bar-order");
+    realm.bind_actions(&actions, "/tmp");
+    realm.bind_snapshot([&order](const std::string &name) {
+        if (name == "bar-order") {
+            std::string json = "{\"order\":[";
+            for (std::size_t i = 0; i < order.size(); ++i) {
+                if (i != 0)
+                    json += ',';
+                json += "\"" + order[i] + "\"";
+            }
+            json += "]}";
+            return json;
+        }
+        if (name == "theme")
+            return std::string("{\"source\":\"theme\",\"seq\":1,\"available\":true,\"background\":\"#1e1e2e\","
+                               "\"foreground\":\"#cdd6f4\",\"accent\":\"#89b4fa\",\"urgent\":\"#f38ba8\","
+                               "\"fontSize\":13}");
+        return std::string();
+    });
+    realm.bind_grant([](double width, double height, bool) {
+        JsGrant grant;
+        grant.width = static_cast<int>(width);
+        grant.height = static_cast<int>(height);
+        return grant;
+    });
+    expect(realm.start(source, "main.js", {}) == JsStart::Ready, "bar-order card loads", __LINE__);
+    expect(!realm.begin_card().closed, "bar-order card opens", __LINE__);
+    realm.note_opened();
+    realm.show_card();
+    expect_str(realm.global_string("cursor"), "0", "bar-order starts on the first row", __LINE__);
+    realm.key_card("Right");
+    expect(order.size() == 3 && order[0] == "memory" && order[1] == "cpu", "right moves the first row", __LINE__);
+    expect_str(realm.global_string("cursor"), "1", "the cursor follows the moved row", __LINE__);
+}
+
+void check_monitors_refresh_and_cells()
+{
+    const std::string source = plugin_source("monitors");
+    expect(!source.empty(), "monitors plugin source is readable", __LINE__);
+    if (source.empty())
+        return;
+    ActionRunner actions;
+    actions.hook = ignore_spawn;
+    JsRealm realm("monitors", "monitors");
+    realm.bind_actions(&actions, "/tmp");
+    bind_theme(realm,
+               "{\"outputs\":["
+               "{\"name\":\"eDP-1\",\"primary\":true,\"mode\":\"1920x1080\",\"width\":1920,\"height\":1080,"
+               "\"x\":0,\"y\":0,\"scale\":\"1\",\"cell\":\"c\"},"
+               "{\"name\":\"HDMI-1\",\"primary\":false,\"mode\":\"1920x1080\",\"width\":1920,\"height\":1080,"
+               "\"x\":1920,\"y\":0,\"scale\":\"1\",\"cell\":\"e\"}]}",
+               "");
+    expect(realm.start(source, "main.js", {}) == JsStart::Ready, "refresh monitors card loads", __LINE__);
+    expect(!realm.begin_card().closed, "refresh monitors card opens", __LINE__);
+    realm.note_opened();
+    realm.show_card();
+    realm.key_card("Down");
+    const std::string moved = realm.global_string("cursor");
+    expect(moved != "0" && !moved.empty(), "down leaves the scale chip", __LINE__);
+    realm.show_card();
+    expect_str(realm.global_string("cursor"), moved.c_str(), "a refresh keeps the keyboard cursor", __LINE__);
+    realm.pointer_card("up", "left", 88, 123, 0);
+    expect_str(realm.global_string("shown"), "eDP-1 separate 1 w extend", "a place is staged before close",
+               __LINE__);
+    realm.destroy_card();
+    expect(!realm.begin_card().closed, "monitors card reopens", __LINE__);
+    realm.note_opened();
+    realm.show_card();
+    expect_str(realm.global_string("pending"), "false", "closing the card drops a staged place", __LINE__);
+    expect_str(realm.global_string("shown"), "eDP-1 separate 1 c extend",
+               "reopening paints the live layout", __LINE__);
+
+    JsRealm odd("monitors", "monitors");
+    ActionRunner odd_actions;
+    odd_actions.hook = ignore_spawn;
+    odd.bind_actions(&odd_actions, "/tmp");
+    bind_theme(odd,
+               "{\"outputs\":["
+               "{\"name\":\"eDP-1\",\"primary\":true,\"mode\":\"67x50\",\"width\":67,\"height\":50,"
+               "\"x\":0,\"y\":0,\"scale\":\"1\"},"
+               "{\"name\":\"HDMI-1\",\"primary\":false,\"mode\":\"33x50\",\"width\":33,\"height\":50,"
+               "\"x\":67,\"y\":0,\"scale\":\"1\"}]}",
+               "");
+    expect(odd.start(source, "main.js", {}) == JsStart::Ready, "odd-size monitors card loads", __LINE__);
+    expect(!odd.begin_card().closed, "odd-size monitors card opens", __LINE__);
+    odd.note_opened();
+    odd.show_card();
+    expect_str(odd.global_string("shown"), "eDP-1 separate 1 w extend",
+               "an odd west screen uses the integer center", __LINE__);
+
+    JsRealm stacked("monitors", "monitors");
+    ActionRunner stacked_actions;
+    stacked_actions.hook = ignore_spawn;
+    stacked.bind_actions(&stacked_actions, "/tmp");
+    bind_theme(stacked,
+               "{\"outputs\":["
+               "{\"name\":\"eDP-1\",\"primary\":true,\"mode\":\"1920x1080\",\"width\":1920,\"height\":1080,"
+               "\"x\":0,\"y\":0,\"scale\":\"1\"},"
+               "{\"name\":\"HDMI-1\",\"primary\":false,\"mode\":\"1280x720\",\"width\":1280,\"height\":720,"
+               "\"x\":0,\"y\":0,\"scale\":\"1\"}]}",
+               "");
+    expect(stacked.start(source, "main.js", {}) == JsStart::Ready, "same-origin monitors card loads", __LINE__);
+    expect(!stacked.begin_card().closed, "same-origin monitors card opens", __LINE__);
+    stacked.note_opened();
+    stacked.show_card();
+    expect(stacked.global_string("shown").find(" extend") != std::string::npos,
+           "same origin with different sizes is extend", __LINE__);
+}
+
+void check_lock_fallback_and_rate()
+{
+    const char *saved = std::getenv("XDG_CONFIG_HOME");
+    const std::string previous = saved == nullptr ? std::string() : saved;
+    const bool had = saved != nullptr;
+    const std::string dir = "/tmp/upquick-lock-rate";
+    expect(system(("rm -rf " + dir + " && mkdir -p " + dir + "/up " + dir + "/home/.local/bin").c_str()) == 0,
+           "lock rate directory", __LINE__);
+    setenv("XDG_CONFIG_HOME", dir.c_str(), 1);
+    {
+        std::ofstream theme(dir + "/up/lock-theme");
+        theme << "clock\n";
+    }
+    const ShellRequest locked = shell_request("lock-now", "", dir + "/home", "/up", "");
+    expect(locked.kind == RequestKind::Spawn, "lock now still spawns without the helper", __LINE__);
+    expect(locked.argv.size() == 2 && locked.argv[0] == "i3lock" && locked.argv[1] != "--color=000000",
+           "clock lock fallback is not black", __LINE__);
+
+    ActionRunner actions;
+    actions.hook = ignore_spawn;
+    JsRealm realm("lock", "lock");
+    realm.bind_actions(&actions, dir + "/home");
+    const char *source = R"JS(
+var last = "";
+function ink() {
+  try { var r = shell.request("set-lock-theme", "ink"); last = r && r.ok ? "ok" : "fail"; }
+  catch (e) { last = e && e.name ? e.name : "other"; }
+}
+function paper() {
+  try { var r = shell.request("set-lock-theme", "paper"); last = r && r.ok ? "ok" : "fail"; }
+  catch (e) { last = e && e.name ? e.name : "other"; }
+}
+function pine() {
+  try { var r = shell.request("set-lock-theme", "pine"); last = r && r.ok ? "ok" : "fail"; }
+  catch (e) { last = e && e.name ? e.name : "other"; }
+}
+function night() {
+  try { var r = shell.request("set-lock-theme", "night"); last = r && r.ok ? "ok" : "fail"; }
+  catch (e) { last = e && e.name ? e.name : "other"; }
+}
+function clock() {
+  try { var r = shell.request("set-lock-theme", "clock"); last = r && r.ok ? "ok" : "fail"; }
+  catch (e) { last = e && e.name ? e.name : "other"; }
+}
+)JS";
+    expect(realm.start(source, "main.js", {}) == JsStart::Ready, "lock rate script loads", __LINE__);
+    expect(realm.call_hook("ink"), "ink hook", __LINE__);
+    expect(realm.call_hook("paper"), "paper hook", __LINE__);
+    expect(realm.call_hook("pine"), "pine hook", __LINE__);
+    expect(realm.call_hook("night"), "night hook", __LINE__);
+    expect_str(realm.global_string("last"), "ok", "four lock theme writes in a second succeed", __LINE__);
+    expect(realm.call_hook("clock"), "clock hook", __LINE__);
+    expect_str(realm.global_string("last"), "CommandRate", "a fifth lock theme write is CommandRate", __LINE__);
+    std::ifstream theme(dir + "/up/lock-theme");
+    std::string name;
+    std::getline(theme, name);
+    expect(name == "night", "CommandRate leaves the lock theme unchanged", __LINE__);
+    if (had)
+        setenv("XDG_CONFIG_HOME", previous.c_str(), 1);
+    else
+        unsetenv("XDG_CONFIG_HOME");
+}
+
+bool write_text(const std::string &path, const std::string &body)
+{
+    std::ofstream out(path, std::ios::trunc);
+    out << body;
+    return static_cast<bool>(out);
+}
+
+std::string read_text_file(const std::string &path)
+{
+    std::ifstream in(path);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+void check_listed_scan_fixes()
+{
+    ActionRunner sleeper;
+    expect(sleeper.spawn_argv({"/bin/sleep", "4"}), "a leftover child starts", __LINE__);
+    FILE *listed = popen("pgrep -n -f '/bin/sleep 4'", "r");
+    int sleep_pid = 0;
+    if (listed != nullptr) {
+        if (std::fscanf(listed, "%d", &sleep_pid) != 1)
+            sleep_pid = 0;
+        pclose(listed);
+    }
+    expect(sleep_pid > 0, "the leftover child has a pid", __LINE__);
+    sleeper.wait_children(150);
+    expect(sleep_pid > 0 && kill(sleep_pid, 0) == 0, "wait_children leaves a still-running child", __LINE__);
+    if (sleep_pid > 0)
+        kill(sleep_pid, SIGKILL);
+
+    const std::string notes_home = "/tmp/upquick-notes-home";
+    expect(system(("rm -rf " + notes_home + " && mkdir -p " + notes_home + "/.local/state/up").c_str()) == 0,
+           "notification home", __LINE__);
+    const char *saved_state = std::getenv("XDG_STATE_HOME");
+    const std::string previous_state = saved_state == nullptr ? std::string() : saved_state;
+    const bool had_state = saved_state != nullptr;
+    unsetenv("XDG_STATE_HOME");
+    {
+        std::string body;
+        for (int i = 0; i < 10; ++i)
+            body += "{\"time\":" + std::to_string(i) + ",\"app\":\"Up\",\"summary\":\"n" + std::to_string(i)
+                + "\",\"body\":\"\"}\n";
+        expect(write_text(notes_home + "/.local/state/up/notifications.jsonl", body), "wrote ten notices",
+               __LINE__);
+    }
+    const std::string notes_json = notifications_state_json(notes_home);
+    expect(notes_json.find("\"summary\":\"n9\"") != std::string::npos, "the newest notice is kept", __LINE__);
+    expect(notes_json.find("\"summary\":\"n0\"") != std::string::npos, "older notices stay in the last forty",
+           __LINE__);
+
+    {
+        std::ofstream big(notes_home + "/.local/state/up/notifications.jsonl", std::ios::trunc);
+        const std::string pad(80, 'x');
+        for (int i = 0; i < 16000; ++i)
+            big << "{\"time\":1,\"app\":\"Up\",\"summary\":\"old" << pad << "\",\"body\":\"\"}\n";
+        big << "{\"time\":2,\"app\":\"Up\",\"summary\":\"tail-keep\",\"body\":\"\"}\n";
+    }
+    const std::string tail_json = notifications_state_json(notes_home);
+    expect(tail_json.find("tail-keep") != std::string::npos, "a log past 1 MiB still shows the newest notice",
+           __LINE__);
+    expect(append_notification(notes_home, "Up", "after-tail", ""), "append past 1 MiB succeeds", __LINE__);
+    const std::string after_append = notifications_state_json(notes_home);
+    expect(after_append.find("after-tail") != std::string::npos, "append keeps the new notice", __LINE__);
+    expect(after_append.find("tail-keep") != std::string::npos, "append does not drop the previous newest notice",
+           __LINE__);
+
+    const ShellRequest theme = shell_request("set-theme", "TokyoNight", "/tmp", "/up", "");
+    expect(theme.kind == RequestKind::Spawn && theme.argv.size() >= 3 && theme.argv[2] == "TokyoNight",
+           "a theme name with capitals is accepted", __LINE__);
+    const ShellRequest dotted = shell_request("set-theme", "rose.pine_1", "/tmp", "/up", "");
+    expect(dotted.kind == RequestKind::Spawn, "a theme name with a dot and underscore is accepted", __LINE__);
+
+    std::string long_plan;
+    for (int i = 0; i < 12; ++i) {
+        if (i != 0)
+            long_plan += ' ';
+        long_plan += "place OUTPUTNAME" + std::to_string(i) + "XX nw";
+    }
+    expect(long_plan.size() > 256, "the keep plan is longer than 256", __LINE__);
+    const ShellRequest kept = shell_request("monitor-keep", long_plan, "/tmp", "/up", "");
+    expect(kept.kind == RequestKind::Spawn && kept.argv.size() == 3 && kept.argv[2] == long_plan,
+           "a keep plan longer than 256 is accepted", __LINE__);
+
+    ActionRunner pick_actions;
+    pick_actions.hook = ignore_spawn;
+    JsRealm pick("menu", "menu");
+    pick.bind_actions(&pick_actions, "/tmp");
+    const char *pick_source = R"JS(
+var name = "";
+function choose() {
+  try { var r = shell.request("pick-choose", "Wi-Fi: Home, 5GHz / -guest"); name = r && r.ok ? "ok" : "fail"; }
+  catch (e) { name = e && e.name ? e.name : "other"; }
+}
+)JS";
+    expect(pick.start(pick_source, "main.js", {}) == JsStart::Ready, "pick script loads", __LINE__);
+    expect(pick.call_hook("choose"), "pick hook", __LINE__);
+    expect_str(pick.global_string("name"), "ok", "a pick row with slash, colon, comma, or leading dash can be chosen",
+               __LINE__);
+
+    const std::string monitors = plugin_source("monitors");
+    ActionRunner rate_actions;
+    rate_actions.hook = ignore_spawn;
+    JsRealm rate("monitors", "monitors");
+    rate.bind_actions(&rate_actions, "/tmp");
+    bind_theme(rate,
+               "{\"outputs\":["
+               "{\"name\":\"eDP-1\",\"primary\":true,\"mode\":\"1920x1080\",\"width\":1920,\"height\":1080,"
+               "\"x\":0,\"y\":0,\"scale\":\"1\",\"cell\":\"c\"},"
+               "{\"name\":\"HDMI-1\",\"primary\":false,\"mode\":\"1920x1080\",\"width\":1920,\"height\":1080,"
+               "\"x\":1920,\"y\":0,\"scale\":\"1\",\"cell\":\"e\"}]}",
+               "");
+    expect(rate.start(monitors, "main.js", {}) == JsStart::Ready, "rate monitors card loads", __LINE__);
+    expect(!rate.begin_card().closed, "rate monitors card opens", __LINE__);
+    rate.note_opened();
+    rate.show_card();
+    rate.pointer_card("up", "left", 50, 235, 0);
+    rate.pointer_card("up", "left", 120, 235, 0);
+    rate.pointer_card("up", "left", 190, 235, 0);
+    rate.pointer_card("up", "left", 270, 235, 0);
+    rate.pointer_card("up", "left", 88, 123, 0);
+    expect_str(rate.global_string("pending"), "true", "a place is staged before a rate-limited keep", __LINE__);
+    rate.pointer_card("up", "left", 50, 305, 0);
+    expect_str(rate.global_string("pending"), "true", "a rate-limited keep keeps the staged plan", __LINE__);
+    expect_str(rate.global_string("shown"), "eDP-1 separate 2 w extend",
+               "a rate-limited keep leaves the staged place", __LINE__);
+
+    ActionRunner scale_actions;
+    scale_actions.hook = ignore_spawn;
+    JsRealm scale("monitors", "monitors");
+    scale.bind_actions(&scale_actions, "/tmp");
+    bind_theme(scale,
+               "{\"outputs\":["
+               "{\"name\":\"eDP-1\",\"primary\":true,\"mode\":\"1920x1080\",\"width\":1920,\"height\":1080,"
+               "\"x\":0,\"y\":0,\"scale\":\"1\",\"cell\":\"c\"}]}",
+               "");
+    expect(scale.start(monitors, "main.js", {}) == JsStart::Ready, "scale monitors card loads", __LINE__);
+    expect(!scale.begin_card().closed, "scale monitors card opens", __LINE__);
+    scale.note_opened();
+    scale.show_card();
+    scale.pointer_card("up", "left", 50, 235, 0);
+    scale.pointer_card("up", "left", 120, 235, 0);
+    scale.pointer_card("up", "left", 190, 235, 0);
+    scale.pointer_card("up", "left", 270, 235, 0);
+    expect(scale.global_string("shown").find(" 2 ") != std::string::npos, "four scale clicks can succeed",
+           __LINE__);
+    scale.pointer_card("up", "left", 350, 235, 0);
+    expect(scale.global_string("shown").find(" 2 ") != std::string::npos,
+           "a rate-limited scale leaves the previous chip", __LINE__);
+
+    const std::string notes_plugin = plugin_source("notifications");
+    std::string note_items = "{\"items\":[";
+    for (int i = 0; i < 10; ++i) {
+        if (i != 0)
+            note_items += ',';
+        note_items += "{\"app\":\"Up\",\"summary\":\"note-" + std::to_string(i) + "\",\"body\":\"\"}";
+    }
+    note_items += "]}";
+    JsRealm notes("notifications", "notifications");
+    ActionRunner note_actions;
+    note_actions.hook = ignore_spawn;
+    notes.bind_actions(&note_actions, "/tmp");
+    notes.bind_snapshot([&note_items](const std::string &name) {
+        if (name == "notifications")
+            return note_items;
+        if (name == "theme")
+            return std::string("{\"source\":\"theme\",\"seq\":1,\"available\":true,\"background\":\"#1e1e2e\","
+                               "\"foreground\":\"#cdd6f4\",\"accent\":\"#89b4fa\",\"urgent\":\"#f38ba8\","
+                               "\"fontSize\":13}");
+        return std::string();
+    });
+    notes.bind_grant([](double width, double height, bool) {
+        JsGrant grant;
+        grant.width = static_cast<int>(width);
+        grant.height = static_cast<int>(height);
+        return grant;
+    });
+    expect(notes.start(notes_plugin, "main.js", {}) == JsStart::Ready, "notifications card loads", __LINE__);
+    expect(!notes.begin_card().closed, "notifications card opens", __LINE__);
+    notes.note_opened();
+    notes.show_card();
+    expect(notes.global_string("shown").find("note-9") != std::string::npos, "notifications show the newest item",
+           __LINE__);
+    expect(notes.global_string("shown").find("note-0") == std::string::npos,
+           "notifications hide the oldest item once more than eight exist", __LINE__);
+    note_items = "{\"items\":[{\"app\":\"Up\",\"summary\":\"fresh-note\",\"body\":\"\"}]}";
+    notes.draw_card();
+    expect(notes.global_string("shown").find("fresh-note") != std::string::npos,
+           "an open notifications card reloads", __LINE__);
+
+    const std::string ai_plugin = plugin_source("ai-usage");
+    std::string ai_rows = "{\"rows\":[";
+    const char *providers[] = {"alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india"};
+    for (int i = 0; i < 9; ++i) {
+        if (i != 0)
+            ai_rows += ',';
+        const int tokens = i == 8 ? 9000 : 10 + i;
+        ai_rows += "{\"provider\":\"" + std::string(providers[i]) + "\",\"tokens\":" + std::to_string(tokens) + "}";
+    }
+    ai_rows += "]}";
+    JsRealm ai("ai-usage", "ai-usage");
+    ActionRunner ai_actions;
+    ai_actions.hook = ignore_spawn;
+    ai.bind_actions(&ai_actions, "/tmp");
+    ai.bind_snapshot([&ai_rows](const std::string &name) {
+        if (name == "ai")
+            return ai_rows;
+        if (name == "theme")
+            return std::string("{\"source\":\"theme\",\"seq\":1,\"available\":true,\"background\":\"#1e1e2e\","
+                               "\"foreground\":\"#cdd6f4\",\"accent\":\"#89b4fa\",\"urgent\":\"#f38ba8\","
+                               "\"fontSize\":13}");
+        return std::string();
+    });
+    ai.bind_grant([](double width, double height, bool) {
+        JsGrant grant;
+        grant.width = static_cast<int>(width);
+        grant.height = static_cast<int>(height);
+        return grant;
+    });
+    expect(ai.start(ai_plugin, "main.js", {}) == JsStart::Ready, "ai card loads", __LINE__);
+    expect(!ai.begin_card().closed, "ai card opens", __LINE__);
+    ai.note_opened();
+    ai.show_card();
+    expect(ai.global_string("shown").find("india") != std::string::npos, "ai usage shows the highest token provider",
+           __LINE__);
+    expect(ai.global_string("shown").find("alpha") == std::string::npos,
+           "ai usage hides a low token provider once more than eight exist", __LINE__);
+    ai_rows = "{\"rows\":[{\"provider\":\"zulu\",\"tokens\":3}]}";
+    ai.draw_card();
+    expect(ai.global_string("shown").find("zulu") != std::string::npos, "an open ai card reloads", __LINE__);
+
+    const std::string bluetooth = plugin_source("bluetooth");
+    std::string many = "{\"available\":true,\"powered\":true,\"devices\":[";
+    for (int i = 0; i < 12; ++i) {
+        if (i != 0)
+            many += ',';
+        many += "{\"address\":\"AABBCCDDEE" + std::string(i < 10 ? "0" : "") + std::to_string(i)
+            + "\",\"name\":\"Dev" + std::to_string(i) + "\",\"connected\":false}";
+    }
+    many += "]}";
+    JsRealm bt("bluetooth", "bluetooth");
+    ActionRunner bt_actions;
+    bt_actions.hook = ignore_spawn;
+    bt.bind_actions(&bt_actions, "/tmp");
+    bind_theme(bt, "{\"outputs\":[]}", many);
+    expect(bt.start(bluetooth, "main.js", {}) == JsStart::Ready, "wheel bluetooth card loads", __LINE__);
+    expect(!bt.begin_card().closed, "wheel bluetooth card opens", __LINE__);
+    bt.note_opened();
+    bt.show_card();
+    expect_str(bt.global_string("scroll"), "0", "bluetooth starts at the first row", __LINE__);
+    bt.pointer_card("wheel", nullptr, 40, 80, -120);
+    expect_str(bt.global_string("scroll"), "1", "the wheel scrolls bluetooth", __LINE__);
+
+    std::vector<std::string> order = {"cpu", "memory", "filesystem", "network", "volume",
+                                      "battery", "weather", "world-clock", "date", "disk"};
+    JsRealm bar("bar-order", "bar-order");
+    ActionRunner bar_actions;
+    bar_actions.hook = ignore_spawn;
+    bar.bind_actions(&bar_actions, "/tmp");
+    bar.bind_snapshot([&order](const std::string &name) {
+        if (name == "bar-order") {
+            std::string json = "{\"order\":[";
+            for (std::size_t i = 0; i < order.size(); ++i) {
+                if (i != 0)
+                    json += ',';
+                json += "\"" + order[i] + "\"";
+            }
+            json += "]}";
+            return json;
+        }
+        if (name == "theme")
+            return std::string("{\"source\":\"theme\",\"seq\":1,\"available\":true,\"background\":\"#1e1e2e\","
+                               "\"foreground\":\"#cdd6f4\",\"accent\":\"#89b4fa\",\"urgent\":\"#f38ba8\","
+                               "\"fontSize\":13}");
+        return std::string();
+    });
+    bar.bind_grant([](double width, double height, bool) {
+        JsGrant grant;
+        grant.width = static_cast<int>(width);
+        grant.height = static_cast<int>(height);
+        return grant;
+    });
+    expect(bar.start(plugin_source("bar-order"), "main.js", {}) == JsStart::Ready, "wheel bar-order card loads",
+           __LINE__);
+    expect(!bar.begin_card().closed, "wheel bar-order card opens", __LINE__);
+    bar.note_opened();
+    bar.show_card();
+    expect_str(bar.global_string("scroll"), "0", "bar-order starts at the first row", __LINE__);
+    bar.pointer_card("wheel", nullptr, 40, 80, -120);
+    expect_str(bar.global_string("scroll"), "1", "the wheel scrolls bar-order", __LINE__);
+
+    std::string app;
+    std::string summary;
+    std::string body;
+    const std::string block = "method call sender=:1.1 -> dest=:1.2 serial=1 path=/org/freedesktop/Notifications; "
+                              "interface=org.freedesktop.Notifications; member=Notify\n"
+                              "   string \"App\"\n"
+                              "   uint32 0\n"
+                              "   string \"icon\"\n"
+                              "   string \"Hello\\nWorld\"\n"
+                              "   string \"Tab\\tHere\"\n";
+    expect(parse_notify_block(block, &app, &summary, &body), "notify block parses", __LINE__);
+    expect(summary == "Hello\nWorld", "notify summary unescapes a newline", __LINE__);
+    expect(body == "Tab\tHere", "notify body unescapes a tab", __LINE__);
+
+    const std::string slow = "/tmp/upquick-slow-capture.sh";
+    expect(write_text(slow, "#!/bin/sh\nprintf partial\nsleep 2\nprintf done\n"), "wrote a slow capture script",
+           __LINE__);
+    chmod(slow.c_str(), 0755);
+    const std::string captured = capture_stdout({slow});
+    expect(captured == "partialdone", "capture_stdout waits for a command slower than one second", __LINE__);
+    const std::string hang = "/tmp/upquick-hang-capture.sh";
+    expect(write_text(hang, "#!/bin/sh\nprintf partial\nsleep 8\n"), "wrote a hanging capture script", __LINE__);
+    chmod(hang.c_str(), 0755);
+    const std::string hung = capture_stdout({hang});
+    expect(hung.empty(), "a capture timeout is not treated as a partial success", __LINE__);
+
+    const std::string power_dir = "/tmp/upquick-power-live";
+    expect(system(("rm -rf " + power_dir + " && mkdir -p " + power_dir + "/bin " + power_dir + "/up").c_str()) == 0,
+           "power live directory", __LINE__);
+    expect(write_text(power_dir + "/bin/powerprofilesctl",
+                      "#!/bin/sh\nif [ \"$1\" = get ]; then echo performance; exit 0; fi\n"
+                      "if [ \"$1\" = set ]; then exit 1; fi\nexit 1\n"),
+           "wrote a fake powerprofilesctl", __LINE__);
+    chmod((power_dir + "/bin/powerprofilesctl").c_str(), 0755);
+    expect(write_text(power_dir + "/up/power.json", "{\"profile\":\"balanced\",\"lid\":\"suspend\"}\n"),
+           "wrote a stale power file", __LINE__);
+    const char *saved_path = std::getenv("PATH");
+    const std::string previous_path = saved_path == nullptr ? std::string() : saved_path;
+    const char *saved_config = std::getenv("XDG_CONFIG_HOME");
+    const std::string previous_config = saved_config == nullptr ? std::string() : saved_config;
+    const bool had_config = saved_config != nullptr;
+    setenv("PATH", (power_dir + "/bin:" + previous_path).c_str(), 1);
+    setenv("XDG_CONFIG_HOME", power_dir.c_str(), 1);
+    const std::string live = power_state_json(power_dir);
+    expect(live.find("\"profile\":\"performance\"") != std::string::npos,
+           "the power card reads the live profile", __LINE__);
+    ActionRunner power_actions;
+    JsRealm power("power", "power");
+    power.bind_actions(&power_actions, power_dir);
+    const char *power_source = R"JS(
+var name = "";
+function setp() {
+  try { var r = shell.request("set-power-profile", "power-saver"); name = r && r.ok ? "ok" : "fail"; }
+  catch (e) { name = e && e.name ? e.name : "other"; }
+}
+)JS";
+    expect(power.start(power_source, "main.js", {}) == JsStart::Ready, "power set script loads", __LINE__);
+    expect(power.call_hook("setp"), "power set hook", __LINE__);
+    expect(read_text_file(power_dir + "/up/power.json").find("power-saver") == std::string::npos,
+           "a failed power set does not write the new profile", __LINE__);
+
+    expect(write_text(power_dir + "/bin/up-apply-lid", "#!/bin/sh\nexit 1\n"), "wrote a failing lid helper",
+           __LINE__);
+    chmod((power_dir + "/bin/up-apply-lid").c_str(), 0755);
+    JsRealm lid("power", "power");
+    ActionRunner lid_actions;
+    lid.bind_actions(&lid_actions, power_dir);
+    const char *lid_source = R"JS(
+var name = "";
+function setlid() {
+  try { var r = shell.request("set-lid", "lock"); name = r && r.ok ? "ok" : "fail"; }
+  catch (e) { name = e && e.name ? e.name : "other"; }
+}
+)JS";
+    expect(lid.start(lid_source, "main.js", {}) == JsStart::Ready, "lid script loads", __LINE__);
+    expect(lid.call_hook("setlid"), "lid hook", __LINE__);
+    expect(read_text_file(power_dir + "/up/power.json").find("\"lid\":\"lock\"") == std::string::npos,
+           "a failed lid apply does not mark lock as current", __LINE__);
+    expect(write_text(power_dir + "/bin/up-apply-lid", "#!/bin/sh\nexit 0\n"), "wrote a working lid helper",
+           __LINE__);
+    chmod((power_dir + "/bin/up-apply-lid").c_str(), 0755);
+    JsRealm lid_ok("power", "power");
+    ActionRunner lid_ok_actions;
+    lid_ok.bind_actions(&lid_ok_actions, power_dir);
+    expect(lid_ok.start(lid_source, "main.js", {}) == JsStart::Ready, "working lid script loads", __LINE__);
+    expect(lid_ok.call_hook("setlid"), "working lid hook", __LINE__);
+    expect_str(lid_ok.global_string("name"), "ok", "a successful lid apply is accepted", __LINE__);
+    expect(read_text_file(power_dir + "/up/power.json").find("\"lid\":\"lock\"") != std::string::npos,
+           "a successful lid apply stores the choice", __LINE__);
+
+    setenv("PATH", previous_path.c_str(), 1);
+    if (had_config)
+        setenv("XDG_CONFIG_HOME", previous_config.c_str(), 1);
+    else
+        unsetenv("XDG_CONFIG_HOME");
+    if (had_state)
+        setenv("XDG_STATE_HOME", previous_state.c_str(), 1);
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -1628,6 +2288,11 @@ int main(int argc, char **argv)
     check_display_scale_card();
     check_absent_card();
     check_menu_plugin();
+    check_menu_pointer_and_wheel();
+    check_bar_order_follows_move();
+    check_monitors_refresh_and_cells();
+    check_lock_fallback_and_rate();
+    check_listed_scan_fixes();
     check_background_over_plugin_cap();
     check_background_orientation();
     if (g_failures != 0) {

@@ -4,22 +4,27 @@ var HEADER = 36;
 var ROW = 28;
 var cursor = 0;
 var rows = [];
+var shown = "";
 var shellApi = null;
 
 function loadRows() {
   rows = [];
+  shown = "";
   try {
     var notes = shellApi.data.get("notifications");
     var items = notes && notes.items ? notes.items : [];
-    var index = 0;
+    var start = items.length > 8 ? items.length - 8 : 0;
+    var index = start;
     while (index < items.length && rows.length < 8) {
       var item = items[index];
       var label = item.summary ? String(item.summary) : String(item.app || "Notice");
       rows.push({ label: label, action: "", detail: "" });
+      shown += label + "\n";
       index += 1;
     }
   } catch (error) {
     rows = [];
+    shown = "";
   }
   if (!rows.length)
     rows.push({ label: "No notifications yet", action: "", detail: "" });
@@ -94,7 +99,27 @@ function load(shell) {
       }
       surface.invalidate();
     };
+    surface.onPointer = function (event) {
+      if (!event || event.type !== "up" || event.button !== "left")
+        return;
+      var y = event.y;
+      if (typeof y !== "number" || y !== y)
+        return;
+      var slot = Math.floor((y - HEADER) / ROW);
+      if (slot < 0 || slot >= rows.length || slot >= 9)
+        return;
+      cursor = slot;
+      if (rows[slot] && rows[slot].action === "open-plugin") {
+        try {
+          shellApi.request("open-plugin", "menu");
+        } catch (error) {
+          void error;
+        }
+      }
+      surface.invalidate();
+    };
     surface.onDraw = function (ctx) {
+      loadRows();
       paint(ctx);
     };
   };

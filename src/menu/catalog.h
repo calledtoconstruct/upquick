@@ -38,7 +38,6 @@ std::string apps_json(const std::vector<DesktopApp> &apps);
 std::vector<std::string> theme_names(const std::string &directory);
 std::string themes_json(const std::vector<std::string> &names);
 
-std::vector<std::string> font_choices();
 bool font_choice(const std::string &name);
 std::string fonts_json();
 
@@ -51,7 +50,6 @@ std::string screens_json(const std::vector<ScreenOutput> &outputs);
 // show, paired, and connected are bluetoothctl text. Addresses in the JSON are 12 hex digits.
 std::string bluetooth_json(const std::string &show, const std::string &paired, const std::string &connected);
 bool screen_name_ok(const std::string &name);
-std::vector<std::string> xrandr_apply_argv(const std::vector<ScreenOutput> &outputs);
 
 std::string pick_json(const std::string &title, const std::vector<std::string> &rows);
 std::string menu_page_json(const std::string &page);
@@ -59,5 +57,6 @@ std::string menu_page_json(const std::string &page);
 bool menu_page_name(const std::string &page);
 bool tool_page_name(const std::string &page);
 
-// Runs argv with posix_spawnp, no shell. Caps the read at 64 KiB and 1 second.
+// Runs argv with posix_spawnp, no shell. Caps the read at 64 KiB and 5 seconds.
+// A timeout returns empty rather than a partial read.
 std::string capture_stdout(const std::vector<std::string> &argv);

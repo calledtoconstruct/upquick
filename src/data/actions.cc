@@ -346,8 +346,10 @@ bool ActionRunner::request(const ShellRequest &req)
     int pid = -1;
     if (!spawn_no_shell(req.argv, &pid))
         return false;
-    if (pid > 0)
+    if (pid > 0) {
         child_pids_.push_back(pid);
+        last_pid_ = pid;
+    }
     ++posix_spawns;
     return true;
 }
@@ -364,8 +366,10 @@ bool ActionRunner::spawn_argv(const std::vector<std::string> &argv)
     int pid = -1;
     if (!spawn_no_shell(argv, &pid))
         return false;
-    if (pid > 0)
+    if (pid > 0) {
         child_pids_.push_back(pid);
+        last_pid_ = pid;
+    }
     ++posix_spawns;
     return true;
 }
@@ -388,8 +392,10 @@ bool ActionRunner::run(const std::string &id, const std::string &home)
     int pid = -1;
     if (!spawn_no_shell(argv, &pid))
         return false;
-    if (pid > 0)
+    if (pid > 0) {
         child_pids_.push_back(pid);
+        last_pid_ = pid;
+    }
     ++posix_spawns;
     return true;
 }
@@ -406,6 +412,19 @@ void ActionRunner::reap()
     child_pids_.swap(live);
 }
 
+bool ActionRunner::last_spawn_running()
+{
+    if (last_pid_ <= 0)
+        return false;
+    int status = 0;
+    const pid_t result = waitpid(last_pid_, &status, WNOHANG);
+    if (result == 0)
+        return true;
+    last_pid_ = -1;
+    reap();
+    return false;
+}
+
 void ActionRunner::wait_children()
 {
     wait_children(1000);
@@ -416,17 +435,7 @@ void ActionRunner::wait_children(int milliseconds)
     if (milliseconds < 0)
         milliseconds = 0;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
-    while (!child_pids_.empty() && std::chrono::steady_clock::now() < deadline) {
-        reap();
-        if (child_pids_.empty())
-            return;
+    while (last_spawn_running() && std::chrono::steady_clock::now() < deadline)
         poll(nullptr, 0, 20);
-    }
-    for (int pid : child_pids_)
-        kill(pid, SIGKILL);
-    for (int pid : child_pids_) {
-        int status = 0;
-        waitpid(pid, &status, 0);
-    }
-    child_pids_.clear();
+    reap();
 }

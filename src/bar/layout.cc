@@ -234,8 +234,8 @@ int mix_channel(int from, int toward, int percent)
     return (from * (100 - percent) + toward * percent + 50) / 100;
 }
 
-// A saved split is one count per output, each at least 1, summing to 9.
-// Anything else uses the even split: base 9 / n, and the first 9 % n outputs get one extra.
+// A saved split is one count per output, each at least 1, summing to the pool.
+// Anything else uses the even split of that pool.
 std::vector<int> single_split(const JsonValue &root, int outputs)
 {
     std::vector<int> counts;
@@ -597,18 +597,24 @@ DeskPlace desk_place_for_screen(const std::string &screens, const std::string &s
     }
     primary.insert(primary.end(), rest.begin(), rest.end());
     std::vector<Output> kept;
+    std::string kept_name = screen;
     for (Output &output : primary) {
         if (output.placed) {
             bool clone = false;
+            std::string owner;
             for (const Output &prior : kept) {
                 if (prior.placed && prior.x == output.x && prior.y == output.y && prior.width == output.width
                     && prior.height == output.height) {
                     clone = true;
+                    owner = prior.name;
                     break;
                 }
             }
-            if (clone)
+            if (clone) {
+                if (output.name == screen)
+                    kept_name = owner;
                 continue;
+            }
         }
         kept.push_back(std::move(output));
     }
@@ -619,7 +625,7 @@ DeskPlace desk_place_for_screen(const std::string &screens, const std::string &s
     for (int index = 0; index < outputs; ++index) {
         const Output &output = primary[static_cast<std::size_t>(index)];
         const int count = index < static_cast<int>(split.size()) ? split[static_cast<std::size_t>(index)] : 0;
-        if (output.name == screen) {
+        if (output.name == kept_name) {
             place.count = count;
             place.base = start;
             return place;
@@ -886,7 +892,10 @@ BarRow build_bar_row(const BarFacts &facts, const std::vector<std::string> &plug
                 : workspace->name;
             const bool other_screen = visible && (!any_focused || output != focused_output);
             const bool showing = focused || other_screen;
-            if (showing && occupied) {
+            if (showing && occupied && urgent) {
+                module.background = row.urgent;
+                module.text_color = row.background;
+            } else if (showing && occupied) {
                 module.background = row.accent;
                 module.text_color = row.background;
             } else if (showing && !urgent) {
