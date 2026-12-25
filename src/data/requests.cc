@@ -785,6 +785,42 @@ std::string notifications_state_json(const std::string &home)
     return writer.str();
 }
 
+std::string clipboard_state_json(const std::string &home)
+{
+    JsonWriter writer;
+    writer.begin_object();
+    writer.key("items");
+    writer.begin_array();
+    const std::string path = state_up(home);
+    if (!path.empty()) {
+        const std::string text = read_tail(path + "/clipboard.jsonl", 256 * 1024);
+        std::vector<JsonValue> rows;
+        std::string line;
+        for (std::size_t i = 0; i <= text.size(); ++i) {
+            if (i != text.size() && text[i] != '\n') {
+                line.push_back(text[i]);
+                continue;
+            }
+            if (!line.empty()) {
+                JsonValue row;
+                if (json_parse(line, &row) && row.type == JsonValue::Type::Object)
+                    rows.push_back(std::move(row));
+            }
+            line.clear();
+        }
+        const std::size_t begin = rows.size() > 20 ? rows.size() - 20 : 0;
+        for (std::size_t i = rows.size(); i > begin; --i) {
+            writer.begin_object();
+            writer.key("text");
+            writer.string(json_string_field(rows[i - 1], "text"));
+            writer.end_object();
+        }
+    }
+    writer.end_array();
+    writer.end_object();
+    return writer.str();
+}
+
 std::string ai_state_json(const std::string &home)
 {
     JsonWriter writer;
@@ -1289,7 +1325,12 @@ std::string attach_desk(const std::string &screens, const std::string &home)
             out += ',';
         out += std::to_string(split[i]);
     }
-    out += "],\"names\":";
+    out += "],\"nightLight\":";
+    std::string night;
+    if (!folder.empty())
+        night = trim_copy(read_file(folder + "/night-light", 8));
+    out += night == "on" ? "true" : "false";
+    out += ",\"names\":";
     out += desk_names_json(folder);
     if (desk_editing_on(folder))
         out += ",\"editing\":true";
@@ -1355,6 +1396,10 @@ ShellRequest shell_request(const std::string &action, const std::string &detail,
         return spawn_request({"nm-connection-editor"});
     if (action == "bluetooth")
         return internal_request("open-plugin", "bluetooth");
+    if (action == "printers")
+        return spawn_request({"system-config-printer"});
+    if (action == "scanner")
+        return spawn_request({"simple-scan"});
     if (action == "bluetooth-power") {
         if (detail != "on" && detail != "off")
             return unbound_request();
@@ -1367,8 +1412,22 @@ ShellRequest shell_request(const std::string &action, const std::string &detail,
         const char *verb = action == "bluetooth-connect" ? "connect" : "disconnect";
         return spawn_request({"bluetoothctl", verb, mac});
     }
-    if (action == "night-light")
-        return spawn_request({"up-night-light"});
+    if (action == "night-light") {
+        if (detail.empty())
+            return spawn_request({"up-night-light"});
+        if (detail != "on" && detail != "off")
+            return unbound_request();
+        return spawn_request({"up-night-light", detail == "on" ? "--on" : "--off"});
+    }
+    if (action == "clipboard-copy") {
+        if (detail.empty() || detail.size() > 2)
+            return unbound_request();
+        for (unsigned char c : detail) {
+            if (c < '0' || c > '9')
+                return unbound_request();
+        }
+        return spawn_request({"up-clipboard", "copy", detail});
+    }
     if (action == "display-scale") {
         if (detail.empty())
             return internal_request("open-plugin", "monitors");
@@ -1450,6 +1509,10 @@ ShellRequest shell_request(const std::string &action, const std::string &detail,
         return spawn_request({"up-ready-sound"});
     if (action == "login-screen")
         return spawn_request({"lightdm-gtk-greeter-settings"});
+    if (action == "snapshots")
+        return spawn_request({"timeshift-gtk"});
+    if (action == "fingerprint")
+        return spawn_request({"alacritty", "-e", "up-fingerprint"});
     if (action == "agent")
         return spawn_request({"up-default-agent-pick"});
     if (action == "crash-capture")

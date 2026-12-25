@@ -45,6 +45,15 @@ function outputList() {
   return outputsOf(screensSnap());
 }
 
+function nightLightOn() {
+  try {
+    var screens = screensSnap();
+    return !!(screens && screens.nightLight === true);
+  } catch (error) {
+    return false;
+  }
+}
+
 function chosen(outputs) {
   var index = 0;
   var first = "";
@@ -379,6 +388,27 @@ function buildTargets(outputs) {
   } else {
     shift = "";
   }
+  var nightOn = nightLightOn();
+  addTarget(list, {
+    label: "Off",
+    x: 292,
+    y: 8,
+    w: 80,
+    h: 22,
+    action: "night-light",
+    detail: "off",
+    on: !nightOn
+  });
+  addTarget(list, {
+    label: "On",
+    x: 380,
+    y: 8,
+    w: 84,
+    h: 22,
+    action: "night-light",
+    detail: "on",
+    on: nightOn
+  });
   if (!name) {
     notice = "No display is connected.";
     addTarget(list, { label: notice, x: 16, y: 36, w: WIDTH - 32, h: 28, action: "", detail: "" });
@@ -760,6 +790,7 @@ function paint(ctx) {
   var layout = rows();
   ctx.fillRect(0, 0, WIDTH, HEIGHT, colors.background);
   ctx.fillText("Displays", 16, 18, { size: 14, color: colors.accent, align: "left", baseline: "middle" });
+  ctx.fillText("Night Light", 200, 18, { size: 12, color: colors.accent, align: "left", baseline: "middle" });
   if (name) {
     paintLabel(ctx, "Arrangement", 30, colors);
     paintLabel(ctx, "Display & Position", 72, colors);

@@ -1170,6 +1170,8 @@ std::string DockController::snapshot_json(const std::string &name) const
                                         : bluetooth_cache_;
     if (name == "notifications")
         return notifications_state_json(passwd_home());
+    if (name == "clipboard")
+        return clipboard_state_json(passwd_home());
     if (name == "ai")
         return ai_state_json(passwd_home());
     if (name == "bar-order") {

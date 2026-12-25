@@ -33,7 +33,7 @@ constexpr auto kCommandWindow = std::chrono::seconds(1);
 
 const char *kSources[] = {
     "time", "battery", "cpu", "memory", "disk", "network", "volume", "i3", "theme", "weather", "zones",
-    "apps", "themes", "fonts", "keys", "menu-page", "power", "lock", "screens", "bluetooth", "notifications", "ai",
+    "apps", "themes", "fonts", "keys", "menu-page", "power", "lock", "screens", "bluetooth", "notifications", "clipboard", "ai",
     "bar-order", "pick",
 };
 
