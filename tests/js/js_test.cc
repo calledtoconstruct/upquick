@@ -912,6 +912,39 @@ void check_monitors_card()
     expect(actions.recorded.size() == before + 2
                && same_argv(actions.recorded[before + 1], {"up-night-light", "--off"}),
            "the display panel turns night light off", __LINE__);
+    const QRgb night_off = monitors_image.pixel(296, 12);
+    const QRgb night_on = monitors_image.pixel(384, 12);
+    expect(qRed(night_off) == 0x89 && qGreen(night_off) == 0xb4 && qBlue(night_off) == 0xfa,
+           "night light off is the selected display setting", __LINE__);
+    expect(qRed(night_on) != 0x89 || qGreen(night_on) != 0xb4 || qBlue(night_on) != 0xfa,
+           "night light on stays unselected while the setting is off", __LINE__);
+
+    ActionRunner lit_actions;
+    lit_actions.hook = ignore_spawn;
+    JsRealm lit("monitors", "monitors");
+    lit.bind_actions(&lit_actions, "/tmp");
+    bind_theme(lit,
+               "{\"nightLight\":true,\"outputs\":["
+               "{\"name\":\"eDP-1\",\"primary\":true,\"mode\":\"1920x1080\",\"width\":1920,\"height\":1080,"
+               "\"x\":0,\"y\":0,\"scale\":\"1\",\"cell\":\"c\"}]}",
+               "");
+    expect(lit.start(source, "main.js", {}) == JsStart::Ready, "lit monitors card loads", __LINE__);
+    expect(!lit.begin_card().closed, "lit monitors card opens", __LINE__);
+    lit.note_opened();
+    lit.show_card();
+    QImage lit_frame;
+    lit.bind_frame([&lit_frame](QImage image, bool replace, bool) {
+        if (replace)
+            lit_frame = image;
+    });
+    lit.draw_card();
+    const QImage lit_image = straight(lit_frame);
+    const QRgb lit_off = lit_image.pixel(296, 12);
+    const QRgb lit_on_px = lit_image.pixel(384, 12);
+    expect(qRed(lit_on_px) == 0x89 && qGreen(lit_on_px) == 0xb4 && qBlue(lit_on_px) == 0xfa,
+           "night light on is selected when the saved setting is on", __LINE__);
+    expect(qRed(lit_off) != 0x89 || qGreen(lit_off) != 0xb4 || qBlue(lit_off) != 0xfa,
+           "night light off stays unselected when the saved setting is on", __LINE__);
 
     ActionRunner off_actions;
     off_actions.hook = ignore_spawn;

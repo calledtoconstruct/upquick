@@ -369,7 +369,7 @@ void DockController::finish_shell_request(const std::string &action, const std::
     }
     if (action == "monitor-keep" || action == "monitor-place" || action == "monitor-enable"
         || action == "monitor-revert" || action == "monitor-role" || action == "display-scale"
-        || action == "workspace-mode") {
+        || action == "workspace-mode" || action == "night-light") {
         await_command_refresh(action, 15000);
         return;
     }
