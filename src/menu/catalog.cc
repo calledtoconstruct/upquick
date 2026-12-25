@@ -172,7 +172,7 @@ const char *kPages[] = {
     "themes", "fonts", "keys", "pick",
 };
 
-const char *kTools[] = {"power", "lock", "monitors", "notifications", "ai-usage", "bar-order", "bluetooth"};
+const char *kTools[] = {"power", "lock", "monitors", "notifications", "clipboard", "ai-usage", "bar-order", "bluetooth"};
 
 bool listed_name(const char *const *names, std::size_t count, const std::string &page)
 {

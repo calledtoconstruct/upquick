@@ -30,6 +30,7 @@ std::string power_state_json(const std::string &home);
 std::string attach_desk(const std::string &screens, const std::string &home);
 std::string lock_state_json(const std::string &home);
 std::string notifications_state_json(const std::string &home);
+std::string clipboard_state_json(const std::string &home);
 std::string ai_state_json(const std::string &home);
 
 // dbus-monitor block. strings[0], strings[2], strings[3] are app, summary, body.

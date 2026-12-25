@@ -135,14 +135,14 @@ bool default_first_party(const std::string &id)
 {
     return id == "calendar" || id == "volume" || id == "weather" || id == "world-clock" || id == "battery"
         || id == "menu" || id == "power" || id == "lock" || id == "monitors" || id == "bluetooth"
-        || id == "notifications" || id == "ai-usage" || id == "bar-order" || id == "more";
+        || id == "notifications" || id == "clipboard" || id == "ai-usage" || id == "bar-order" || id == "more";
 }
 
 bool slot_ok(const std::string &slot)
 {
     return slot == "date" || slot == "volume" || slot == "weather" || slot == "world-clock"
         || slot == "battery" || slot == "menu" || slot == "power" || slot == "lock" || slot == "monitors"
-        || slot == "bluetooth" || slot == "notifications" || slot == "ai-usage" || slot == "bar-order"
+        || slot == "bluetooth" || slot == "notifications" || slot == "clipboard" || slot == "ai-usage" || slot == "bar-order"
         || slot == "more";
 }
 

@@ -839,6 +839,16 @@ void check_hardware_requests()
     const ShellRequest open = shell_request("open-plugin", "bluetooth", "/tmp", "/up", "");
     expect(open.kind == RequestKind::Internal, "open-plugin bluetooth stays in the shell", __LINE__);
     expect(same_argv(open.argv, {"internal", "open-plugin", "bluetooth"}), "open-plugin bluetooth argv", __LINE__);
+    const ShellRequest night_on = shell_request("night-light", "on", "/tmp", "/up", "");
+    expect(same_argv(night_on.argv, {"up-night-light", "--on"}), "night light on argv", __LINE__);
+    const ShellRequest night_off = shell_request("night-light", "off", "/tmp", "/up", "");
+    expect(same_argv(night_off.argv, {"up-night-light", "--off"}), "night light off argv", __LINE__);
+    const ShellRequest night_bad = shell_request("night-light", "warm", "/tmp", "/up", "");
+    expect(night_bad.kind == RequestKind::Unbound, "night light accepts only on or off", __LINE__);
+    const ShellRequest clip_copy = shell_request("clipboard-copy", "0", "/tmp", "/up", "");
+    expect(same_argv(clip_copy.argv, {"up-clipboard", "copy", "0"}), "clipboard copy argv", __LINE__);
+    const ShellRequest clip_bad = shell_request("clipboard-copy", "drop", "/tmp", "/up", "");
+    expect(clip_bad.kind == RequestKind::Unbound, "clipboard copy accepts only an index", __LINE__);
 }
 
 void check_monitors_card()
@@ -894,6 +904,14 @@ void check_monitors_card()
     const std::size_t before = actions.recorded.size();
     realm.pointer_card("up", "left", 40, 8, 0);
     expect(actions.recorded.size() == before, "a click on the title does nothing", __LINE__);
+    realm.pointer_card("up", "left", 420, 18, 0);
+    expect(actions.recorded.size() == before + 1
+               && same_argv(actions.recorded[before], {"up-night-light", "--on"}),
+           "the display panel turns night light on", __LINE__);
+    realm.pointer_card("up", "left", 330, 18, 0);
+    expect(actions.recorded.size() == before + 2
+               && same_argv(actions.recorded[before + 1], {"up-night-light", "--off"}),
+           "the display panel turns night light off", __LINE__);
 
     ActionRunner off_actions;
     off_actions.hook = ignore_spawn;
@@ -1670,6 +1688,42 @@ void check_menu_pointer_and_wheel()
     expect_str(realm.global_string("scroll"), "1", "the wheel scrolls the setup list", __LINE__);
 }
 
+void check_clipboard_card()
+{
+    const std::string source = plugin_source("clipboard");
+    expect(!source.empty(), "clipboard plugin source is readable", __LINE__);
+    if (source.empty())
+        return;
+    ActionRunner actions;
+    actions.hook = ignore_spawn;
+    JsRealm realm("clipboard", "clipboard");
+    realm.bind_actions(&actions, "/tmp");
+    realm.bind_snapshot([](const std::string &name) {
+        if (name == "clipboard")
+            return std::string("{\"items\":[{\"text\":\"older clip\"},{\"text\":\"newer clip\"}]}");
+        if (name == "theme")
+            return std::string("{\"source\":\"theme\",\"seq\":1,\"available\":true,\"background\":\"#1e1e2e\","
+                               "\"foreground\":\"#cdd6f4\",\"accent\":\"#89b4fa\",\"urgent\":\"#f38ba8\","
+                               "\"fontSize\":13}");
+        return std::string();
+    });
+    realm.bind_grant([](double width, double height, bool) {
+        JsGrant grant;
+        grant.width = static_cast<int>(width);
+        grant.height = static_cast<int>(height);
+        return grant;
+    });
+    expect(realm.start(source, "main.js", {}) == JsStart::Ready, "clipboard card loads", __LINE__);
+    expect(!realm.begin_card().closed, "clipboard card opens", __LINE__);
+    realm.note_opened();
+    realm.show_card();
+    expect(realm.global_string("shown").find("newer clip") != std::string::npos, "clipboard shows the newest clip",
+           __LINE__);
+    realm.pointer_card("up", "left", 40, 50, 0);
+    expect(actions.recorded.size() == 1 && same_argv(actions.recorded[0], {"up-clipboard", "copy", "0"}),
+           "a click copies the newest clip", __LINE__);
+}
+
 void check_bar_order_follows_move()
 {
     const std::string source = plugin_source("bar-order");
@@ -2292,6 +2346,7 @@ int main(int argc, char **argv)
     check_bar_order_follows_move();
     check_monitors_refresh_and_cells();
     check_lock_fallback_and_rate();
+    check_clipboard_card();
     check_listed_scan_fixes();
     check_background_over_plugin_cap();
     check_background_orientation();
