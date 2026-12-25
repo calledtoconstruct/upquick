@@ -616,11 +616,13 @@ void set_desk_editing(bool on, const std::string &owner)
     out << '\n';
 }
 
-// Mode, split, names, editing, cells, and a place rejection. A change to any of them refreshes the screens snapshot.
+// Mode, split, names, editing, cells, a place rejection, and night light.
+// A change to any of them refreshes the screens snapshot.
 std::string saved_desk_stamp()
 {
     return desk_file("desk-mode") + "\n" + desk_file("desk-split") + "\n" + desk_file("desk-names") + "\n"
-        + desk_file("desk-editing") + "\n" + desk_file("desk-cells") + "\n" + desk_file("desk-place-error");
+        + desk_file("desk-editing") + "\n" + desk_file("desk-cells") + "\n" + desk_file("desk-place-error") + "\n"
+        + desk_file("night-light");
 }
 
 // Missing enabled counts as on. A pin that is not listed is off.
