@@ -2232,9 +2232,13 @@ void check_version_spawn_feedback()
 {
     const SavedPair saved = save_path_root();
     const std::string dir = "/tmp/upquick-version-" + std::to_string(::getpid());
-    expect(system(("rm -rf " + dir + " && mkdir -p " + dir + "/bin " + dir + "/empty").c_str()) == 0,
-           "version test directories", __LINE__);
-    setenv("PATH", (dir + "/empty").c_str(), 1);
+    expect(system(("rm -rf " + dir + " && mkdir -p " + dir + "/bin").c_str()) == 0, "version test directories",
+           __LINE__);
+    const std::string notify_log = dir + "/notify.log";
+    expect(write_exec(dir + "/bin/notify-send",
+                      "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"" + notify_log + "\"\n"),
+           "wrote a stub notify-send", __LINE__);
+    setenv("PATH", (dir + "/bin").c_str(), 1);
     setenv("UP_ROOT", dir.c_str(), 1);
 
     ActionRunner missing;
@@ -2242,12 +2246,10 @@ void check_version_spawn_feedback()
     missing_realm.bind_actions(&missing, "/tmp");
     const char *ask = R"JS(
 var name = "";
-var text = "";
 function show() {
   try {
     var r = shell.request("version");
     name = r && r.ok ? "ok" : "fail";
-    text = r && r.text ? String(r.text) : "";
   } catch (e) {
     name = e && e.name ? e.name : "other";
   }
@@ -2255,35 +2257,30 @@ function show() {
 )JS";
     expect(missing_realm.start(ask, "main.js", {}) == JsStart::Ready, "missing version script loads", __LINE__);
     expect(missing_realm.call_hook("show"), "missing version hook", __LINE__);
-    expect_str(missing_realm.global_string("name"), "fail", "a missing up-version is not ok", __LINE__);
-    expect_str(missing_realm.global_string("text"), "", "a missing version file adds no text", __LINE__);
-    expect(missing.recorded.size() == 1 && same_argv(missing.recorded[0], {"up-version", "--notify"}),
-           "failed version still records the argv", __LINE__);
-    expect(missing.posix_spawns == 0, "a missing up-version does not count a spawn", __LINE__);
-
-    expect(write_text(dir + "/version", "0.6.8\n"), "wrote the version file", __LINE__);
-    ActionRunner fallback;
-    JsRealm fallback_realm("menu", "menu");
-    fallback_realm.bind_actions(&fallback, "/tmp");
-    expect(fallback_realm.start(ask, "main.js", {}) == JsStart::Ready, "fallback version script loads", __LINE__);
-    expect(fallback_realm.call_hook("show"), "fallback version hook", __LINE__);
-    expect_str(fallback_realm.global_string("name"), "ok", "a version file covers a missing up-version", __LINE__);
-    expect_str(fallback_realm.global_string("text"), "0.6.8", "fallback text is the version file", __LINE__);
-    expect(fallback.posix_spawns == 0, "version fallback does not spawn a shell", __LINE__);
+    expect_str(missing_realm.global_string("name"), "fail", "a missing command spawn is not ok", __LINE__);
+    expect(missing.recorded.size() == 2, "failed spawn records the command and notify-send", __LINE__);
+    if (missing.recorded.size() == 2) {
+        expect(same_argv(missing.recorded[0], {"up-version", "--notify"}), "failed version still records the argv",
+               __LINE__);
+        expect(same_argv(missing.recorded[1], {"notify-send", "Could not run up-version"}),
+               "failed version notifies with notify-send", __LINE__);
+    }
+    missing.wait_children();
+    expect(read_text_file(notify_log).find("Could not run up-version") != std::string::npos,
+           "notify-send received the spawn failure text", __LINE__);
 
     expect(write_exec(dir + "/bin/up-version", "#!/bin/sh\nexit 0\n"), "wrote a stub up-version", __LINE__);
-    // posix_spawnp searches the process PATH, not the child envp.
-    setenv("PATH", (dir + "/bin").c_str(), 1);
+    ::unlink(notify_log.c_str());
     ActionRunner present;
     JsRealm present_realm("menu", "menu");
     present_realm.bind_actions(&present, "/tmp");
     expect(present_realm.start(ask, "main.js", {}) == JsStart::Ready, "present version script loads", __LINE__);
     expect(present_realm.call_hook("show"), "present version hook", __LINE__);
     expect_str(present_realm.global_string("name"), "ok", "an installed up-version request succeeds", __LINE__);
-    expect_str(present_realm.global_string("text"), "", "a successful spawn does not use the file fallback",
-               __LINE__);
-    expect(present.posix_spawns == 1, "an installed up-version posix_spawns", __LINE__);
+    expect(present.recorded.size() == 1 && same_argv(present.recorded[0], {"up-version", "--notify"}),
+           "a successful spawn does not notify", __LINE__);
     present.wait_children();
+    expect(read_text_file(notify_log).empty(), "a successful spawn leaves notify-send uncalled", __LINE__);
 
     restore_path_root(saved);
     expect(system(("rm -rf " + dir).c_str()) == 0, "removed the version test directory", __LINE__);
@@ -2335,36 +2332,29 @@ void check_menu_spawn_feedback()
 
     const SavedPair saved = save_path_root();
     const std::string dir = "/tmp/upquick-menu-spawn-" + std::to_string(::getpid());
-    expect(system(("rm -rf " + dir + " && mkdir -p " + dir + "/empty").c_str()) == 0, "menu spawn directories",
+    expect(system(("rm -rf " + dir + " && mkdir -p " + dir + "/bin").c_str()) == 0, "menu spawn directories",
            __LINE__);
-    setenv("PATH", (dir + "/empty").c_str(), 1);
+    const std::string notify_log = dir + "/notify.log";
+    expect(write_exec(dir + "/bin/notify-send",
+                      "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"" + notify_log + "\"\n"),
+           "wrote a menu stub notify-send", __LINE__);
+    setenv("PATH", (dir + "/bin").c_str(), 1);
     setenv("UP_ROOT", dir.c_str(), 1);
 
     ActionRunner missing;
     JsRealm missing_menu("menu", "menu");
     missing_menu.bind_actions(&missing, "/tmp");
     bind_menu_theme(missing_menu);
-    expect(missing_menu.start(source, "main.js", {}) == JsStart::Ready, "menu loads for a missing version",
+    expect(missing_menu.start(source, "main.js", {}) == JsStart::Ready, "menu loads for a missing command",
            __LINE__);
-    expect(!missing_menu.begin_card().closed, "menu opens for a missing version", __LINE__);
+    expect(!missing_menu.begin_card().closed, "menu opens for a missing command", __LINE__);
     missing_menu.note_opened();
     choose_menu_row(missing_menu, "version");
-    expect_str(missing_menu.global_string("notice"), "Could not run up-version",
-               "a missing up-version tells the user", __LINE__);
+    missing.wait_children();
+    expect(read_text_file(notify_log).find("Could not run up-version") != std::string::npos,
+           "the version row notifies when up-version cannot spawn", __LINE__);
 
-    expect(write_text(dir + "/version", "Up Linux 0.6.8\n"), "wrote the menu version file", __LINE__);
-    ActionRunner fallback;
-    JsRealm fallback_menu("menu", "menu");
-    fallback_menu.bind_actions(&fallback, "/tmp");
-    bind_menu_theme(fallback_menu);
-    expect(fallback_menu.start(source, "main.js", {}) == JsStart::Ready, "menu loads for a version file",
-           __LINE__);
-    expect(!fallback_menu.begin_card().closed, "menu opens for a version file", __LINE__);
-    fallback_menu.note_opened();
-    choose_menu_row(fallback_menu, "version");
-    expect_str(fallback_menu.global_string("notice"), "Up Linux 0.6.8",
-               "the version row falls back to the version file", __LINE__);
-
+    ::unlink(notify_log.c_str());
     ActionRunner shot;
     JsRealm shot_menu("menu", "menu");
     shot_menu.bind_actions(&shot, "/tmp");
@@ -2374,8 +2364,9 @@ void check_menu_spawn_feedback()
     expect(!shot_menu.begin_card().closed, "menu opens for a missing screenshot", __LINE__);
     shot_menu.note_opened();
     choose_menu_row(shot_menu, "screenshot");
-    expect(shot_menu.global_string("notice").find("Could not run") == 0,
-           "a missing screenshot command tells the user", __LINE__);
+    shot.wait_children();
+    expect(read_text_file(notify_log).find("Could not run screenshot.sh") != std::string::npos,
+           "a missing screenshot command notifies", __LINE__);
 
     restore_path_root(saved);
     expect(system(("rm -rf " + dir).c_str()) == 0, "removed the menu spawn directory", __LINE__);

@@ -21,9 +21,6 @@ struct ShellRequest {
 // data_dirs is XDG_DATA_DIRS. Empty uses /usr/local/share:/usr/share.
 ShellRequest shell_request(const std::string &action, const std::string &detail, const std::string &home,
                            const std::string &up_root, const std::string &data_dirs);
-// First line of $UP_ROOT/version, default /usr/local/share/up/version.
-// Empty when the file is missing, unreadable, or not a short printable line.
-std::string installed_up_version(const std::string &up_root);
 // Writes the files a request owns. False when that write fails.
 bool commit_shell_write(const std::string &action, const std::string &detail, const std::string &home);
 

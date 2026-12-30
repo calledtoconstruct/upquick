@@ -834,14 +834,14 @@ extern "C" JSValue js_shell_request(JSContext *ctx, JSValueConst, int argc, JSVa
     if (!commit_shell_write(action, detail, state->home))
         return throw_named(ctx, "CommandUnbound");
     state->note_command(true);
-    bool ok = state->actions->request(request);
-    std::string version_text;
-    // posix_spawnp fails when up-version is not installed. The version file is
-    // the installed release, and reading it keeps the no-shell spawn path.
-    if (!ok && action == "version") {
-        version_text = installed_up_version(root_env == nullptr ? std::string() : std::string(root_env));
-        if (!version_text.empty())
-            ok = true;
+    const bool ok = state->actions->request(request);
+    if (!ok && request.kind == RequestKind::Spawn) {
+        std::string command = request.argv.empty() ? action : request.argv[0];
+        const auto slash = command.rfind('/');
+        if (slash != std::string::npos)
+            command = command.substr(slash + 1);
+        // Same notify-send path as up-version --notify. A failed notify is ignored.
+        state->actions->spawn_argv({"notify-send", "Could not run " + command});
     }
     if (ok && state->request_fn)
         state->request_fn(action, detail);
@@ -849,12 +849,6 @@ extern "C" JSValue js_shell_request(JSContext *ctx, JSValueConst, int argc, JSVa
     if (JS_IsException(obj))
         return JS_EXCEPTION;
     if (!define_value(ctx, obj, "ok", JS_NewBool(ctx, ok), JS_PROP_C_W_E)) {
-        JS_FreeValue(ctx, obj);
-        return JS_EXCEPTION;
-    }
-    if (!version_text.empty()
-        && !define_value(ctx, obj, "text", JS_NewStringLen(ctx, version_text.c_str(), version_text.size()),
-                         JS_PROP_C_W_E)) {
         JS_FreeValue(ctx, obj);
         return JS_EXCEPTION;
     }
