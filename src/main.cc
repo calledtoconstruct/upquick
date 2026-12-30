@@ -71,9 +71,9 @@ int run_temporary_pick(const std::string &body)
     UpQuickBar bar;
     DockController controller(&bar);
     if (!controller.start(process_start))
-        return 1;
+        return 2;
     if (!upquick_write_runtime("pick", body))
-        return 1;
+        return 2;
 
     std::string reply;
     bool got = false;
@@ -112,17 +112,17 @@ int signal_pick(const std::string &title)
         ++rows;
     }
     if (rows == 0)
-        return 1;
+        return 2;
 
     ProcessLock lock;
     bool busy = false;
     if (!lock.acquire_immediate(&busy)) {
         if (!busy) {
             std::fprintf(stderr, "upquick: lock busy\n");
-            return 1;
+            return 2;
         }
         if (!upquick_write_runtime("pick", body))
-            return 1;
+            return 2;
         return wait_for_pick();
     }
     return run_temporary_pick(body);
