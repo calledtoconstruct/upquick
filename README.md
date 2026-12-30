@@ -23,23 +23,7 @@ GitLab CI runs the same `qmake6` and `make`, then `strut_test`, `row_test`, `ani
 
 ## Base plugin pack
 
-`docs/design.md` includes the base pack. Five first-party cards draw snapshots: calendar, volume, local weather, a world clock, and a battery detail. The shell owns the weather request and the zone calculation. Issues #18–#36 were the first adversarial pass (`7145a61b`). Issues #37–#39 were the second (`d1077d4`). The dock, the row, and the popup are on `main`. Issue #43 adds the quickjs-ng loader. Issues #15–#17 add the weather, world-clock, and battery cards. `get("weather")` is the Open-Meteo snapshot when `weather.latitude` and `weather.longitude` are finite and in range, and `unavailable` with no HTTP request otherwise. `get("zones")` is the converted zone list, using UTC, New York, and Tokyo when `zones` is absent. Issues #51–#54 correct that loader on `431f6a34`: a failed spawn counts toward `CommandRate`, `onDraw` ctx carries the grant or the settled size, forbidden roots collapse empty path components, and an action argv rejects `/usr/bin/dash` and `-lc`. A second read of that commit found nothing further to file. Issues #55–#57 replay a finished `onDraw` into a cached frame and add the calendar and volume cards. A throw keeps the last frame and the shell paints a 2 px urgent stripe. Animation ticks do not enter JavaScript. The calendar and volume cards were read clean. Issue #58 keeps a nested `onResize` throw from clearing the draw list and replacing that frame. Do not install quickjs-ng on the development machine. CI builds and tests this tree.
-
-| Issue | State | Work |
-| --- | --- | --- |
-| [#14](http://meriupol/joseph/upquick/-/work_items/14) | done | Slots and snapshots for the pack |
-| [#15](http://meriupol/joseph/upquick/-/work_items/15) | done | Local weather card |
-| [#16](http://meriupol/joseph/upquick/-/work_items/16) | done | World clock card |
-| [#17](http://meriupol/joseph/upquick/-/work_items/17) | done | Battery card |
-| [#43](http://meriupol/joseph/upquick/-/work_items/43) | done | quickjs-ng loader and runtime |
-| [#51](http://meriupol/joseph/upquick/-/work_items/51) | done | Failed spawn counts toward CommandRate |
-| [#52](http://meriupol/joseph/upquick/-/work_items/52) | done | onDraw ctx width and height |
-| [#53](http://meriupol/joseph/upquick/-/work_items/53) | done | Forbidden roots collapse empty components |
-| [#54](http://meriupol/joseph/upquick/-/work_items/54) | done | Action argv rejects /usr/bin/dash and -lc |
-| [#55](http://meriupol/joseph/upquick/-/work_items/55) | done | Replay the draw list into a cached frame |
-| [#56](http://meriupol/joseph/upquick/-/work_items/56) | done | Calendar card |
-| [#57](http://meriupol/joseph/upquick/-/work_items/57) | done | Volume card |
-| [#58](http://meriupol/joseph/upquick/-/work_items/58) | done | Nested onResize throw keeps the draw list |
+Five first-party cards draw snapshots: calendar, volume, local weather, a world clock, and a battery detail. The shell owns the weather request and the zone calculation. `get("weather")` is the Open-Meteo snapshot when `weather.latitude` and `weather.longitude` are finite and in range, and `unavailable` with no HTTP request otherwise. `get("zones")` is the converted zone list, using UTC, New York, and Tokyo when `zones` is absent. A throw in `onDraw` keeps the last frame and the shell paints a 2 px urgent stripe. Animation ticks do not enter JavaScript. CI builds and tests this tree.
 
 ## Closed research
 
