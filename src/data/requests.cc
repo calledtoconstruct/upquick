@@ -1404,6 +1404,8 @@ ShellRequest shell_request(const std::string &action, const std::string &detail,
         return spawn_request({"gpick"});
     if (action == "help")
         return spawn_request({"up-help"});
+    if (action == "version")
+        return spawn_request({"up-version", "--notify"});
     if (action == "quick-start")
         return spawn_request({"alacritty", "-e", script_path(root, "quickstart.sh")});
     if (action == "set-theme") {
