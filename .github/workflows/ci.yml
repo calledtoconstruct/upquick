@@ -1,0 +1,58 @@
+# Build src/upquick with qmake6/Qt6 and run the same tests as .gitlab-ci.yml.
+# Action SHAs are pinned. The Arch image matches the GitLab job.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest@sha256:2ae190ae22928877ca9c8c3b6f4843db3462597fea2c376958402e05715f731c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build and test
+        run: |
+          pacman -Sy --noconfirm archlinux-keyring git
+          pacman -Su --noconfirm --needed base-devel qt6-base libxcb libpulse quickjs-ng xorg-server-xvfb ttf-dejavu tzdata
+          qmake6 upquick.pro CONFIG+=release
+          make -j"$(nproc)"
+          ./tests/strut/strut_test
+          ./tests/row/row_test
+          ./tests/animate/animate_test
+          ./tests/loader/loader_test
+          ./tests/js/js_test
+          ./tests/pack/pack_test
+          Xvfb :99 -screen 0 1280x720x24 -nolisten tcp >/tmp/xvfb.log 2>&1 &
+          xvfb_pid=$!
+          i=0
+          while [ "$i" -lt 50 ] && [ ! -S /tmp/.X11-unix/X99 ]; do
+            i=$((i + 1))
+            sleep 0.1
+          done
+          test -S /tmp/.X11-unix/X99
+          export DISPLAY=:99
+          export UPQUICK_ALLOW_HEADLESS=1
+          tests/xvfb/xvfb_check src/upquick
+          tests/xvfb/xvfb_check --cards src/upquick plugins
+          kill "$xvfb_pid" || true
+          make install INSTALL_ROOT="${GITHUB_WORKSPACE}/dest"
+          test -x dest/usr/local/bin/upquick
+          test -f dest/usr/local/share/upquick/plugins/battery/main.js
+          test -f dest/usr/local/share/upquick/plugins/battery/upquick.json
+          test -f dest/usr/local/share/upquick/plugins/calendar/main.js
+          test -f dest/usr/local/share/upquick/plugins/calendar/upquick.json
+          test -f dest/usr/local/share/upquick/plugins/volume/main.js
+          test -f dest/usr/local/share/upquick/plugins/volume/upquick.json
+          test -f dest/usr/local/share/upquick/plugins/weather/main.js
+          test -f dest/usr/local/share/upquick/plugins/weather/upquick.json
+          test -f dest/usr/local/share/upquick/plugins/world-clock/main.js
+          test -f dest/usr/local/share/upquick/plugins/world-clock/upquick.json
