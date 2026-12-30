@@ -13,11 +13,8 @@ struct PulseVolume::Impl {
     bool failed = false;
     bool answered = false;
     std::uint64_t generation = 0;
-    // Stays in this object. VolumeSnapshot has no sink name.
     std::string sink_name;
 
-    // Callbacks are members so they can name this private type.
-    // A free function in this file cannot.
     static void drop_op(pa_operation *op);
     static void mark_missing(Impl *impl);
     static void sink_info(pa_context *, const pa_sink_info *info, int eol, void *userdata);

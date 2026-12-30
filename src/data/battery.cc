@@ -67,7 +67,7 @@ bool parse_capacity(const std::string &text, int *percent)
     return true;
 }
 
-} // namespace
+}
 
 BatterySnapshot battery_from_reading(const BatteryReading &reading, std::uint64_t seq)
 {

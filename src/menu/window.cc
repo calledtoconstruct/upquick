@@ -140,7 +140,7 @@ std::string key_from_press(xcb_connection_t *xcb, const xcb_key_press_event_t *k
     return key_name(sym);
 }
 
-} // namespace
+}
 
 MenuWindow::MenuWindow(QWidget *parent)
     : QWidget(parent)

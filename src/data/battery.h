@@ -5,7 +5,6 @@
 
 enum class BatteryState { Charging, Discharging, Full, Unknown };
 
-// No power-supply name and no sysfs path. The reader keeps those local.
 struct BatteryReading {
     bool present = false;
     int percent = 0;

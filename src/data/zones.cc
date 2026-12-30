@@ -47,7 +47,7 @@ bool filled(const ZoneReading &reading)
     return !reading.text.empty();
 }
 
-} // namespace
+}
 
 std::vector<ZoneName> default_zones()
 {

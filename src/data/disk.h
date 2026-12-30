@@ -3,7 +3,6 @@
 #include <cstdint>
 #include <string>
 
-// Free space only. The mount path is not a field.
 struct DiskSpace {
     bool ok = false;
     std::uint64_t total = 0;

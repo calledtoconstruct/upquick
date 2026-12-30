@@ -26,15 +26,12 @@ public:
     bool is_mapped() const;
     void set_actions(BarActions *actions);
     void set_row(const BarRow &row);
-    // 160×36 card centered on this output, with the pin name in the center.
     void set_name_card(bool show, const std::string &name, int output_x, int output_y, int output_width,
                        int output_height);
-    // True only when this process holds the X keyboard grab.
     bool grab_desk_keyboard();
     void release_desk_keyboard();
     void drop_desk_keyboard();
     void retry_desk_keyboard();
-    // Super+E. Enter edit on this bar, or leave if edit mode is already on.
     void toggle_desk_edit(int index);
     void set_popup_module(const std::string &id);
     std::vector<ModuleSpan> module_rects() const;
@@ -112,7 +109,6 @@ private:
         std::chrono::steady_clock::time_point started{};
     };
     ChipGesture chip_;
-    // This bar took the keyboard. Other bars paint edit mode and do not grab.
     bool keyboard_edit_ = false;
     bool desk_grabbed_ = false;
     bool grab_failed_logged_ = false;

@@ -15,10 +15,8 @@ inline constexpr int kMinContentPx = 48;
 inline constexpr int kMaxContentW = 480;
 inline constexpr int kMaxContentH = 320;
 
-// Shadow on the left, padding, content, padding, shadow on the right.
 inline constexpr int kChromeLeft = kShadowPx + kPadPx;
 inline constexpr int kChromeRight = kPadPx + kShadowPx;
-// Padding, then the 1 px accent on the top of the content, then content, padding, bottom shadow.
 inline constexpr int kChromeTop = kPadPx + kAccentPx;
 inline constexpr int kChromeBottom = kPadPx + kShadowPx;
 inline constexpr int kChromeW = kChromeLeft + kChromeRight;
@@ -53,13 +51,10 @@ struct PopupPlace {
     std::vector<ModuleSpan> modules;
 };
 
-// Non-finite or negative is a range error. Otherwise clamp, then shrink so chrome fits.
 ContentGrant clamp_content(double width, double height, int output_width, int output_height);
 
 Outer outer_for_content(int content_width, int content_height);
 
-// y is the bar bottom plus the 4 px gap. It does not depend on the module.
 int popup_y(int output_y);
 
-// Centered on the module, then clamped inside the output's 8 px margin.
 int popup_x(int output_x, int output_width, int module_x, int module_width, int outer_width);

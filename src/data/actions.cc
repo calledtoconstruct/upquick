@@ -115,7 +115,7 @@ bool spawn_no_shell(const std::vector<std::string> &argv, int *child_pid)
     return true;
 }
 
-} // namespace
+}
 
 bool volume_level_id(const std::string &id, int *percent)
 {
@@ -245,7 +245,7 @@ bool name_text_ok(const std::string &text)
     return true;
 }
 
-} // namespace
+}
 
 std::vector<std::string> workspace_name_argv(int index, const std::string &text)
 {

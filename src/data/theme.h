@@ -43,5 +43,4 @@ struct ThemeFile {
 ThemeSnapshot default_theme(std::uint64_t seq);
 std::string theme_json(const ThemeSnapshot &snapshot);
 
-// Starts from the built-in defaults. A non-object sets *invalid and returns those defaults.
 ThemeSnapshot theme_from_text(const std::string &text, bool *invalid);

@@ -19,7 +19,7 @@ std::string first_field(const std::string &line)
     return line.substr(begin, end - begin);
 }
 
-} // namespace
+}
 
 std::string monitor_pin(const std::string &monitor_env,
                         bool xrandr_on_path,

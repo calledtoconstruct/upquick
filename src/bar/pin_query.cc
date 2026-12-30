@@ -114,7 +114,7 @@ std::string absolute_match(const std::string &dir, const char *name)
     return std::string(resolved);
 }
 
-} // namespace
+}
 
 std::string executable_path(const char *name)
 {

@@ -67,7 +67,7 @@ void take_font(const JsonValue &root, const char *key, std::string *field)
     *field = value->text;
 }
 
-} // namespace
+}
 
 ThemeSnapshot theme_from_text(const std::string &text, bool *invalid)
 {

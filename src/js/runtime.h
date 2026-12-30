@@ -15,7 +15,6 @@ struct JsAsset {
     std::vector<unsigned char> rgba;
 };
 
-// Result of a size request. closed means SurfaceClosed. range means RangeError.
 struct JsGrant {
     bool range = false;
     bool closed = false;
@@ -51,7 +50,6 @@ public:
     void bind_close(std::function<void()> fn);
     void bind_schedule(std::function<void()> fn);
     void bind_fonts(std::function<void(std::string *ui, std::string *icon, int *px)> fn);
-    // replace stores the rasterized frame. urgent keeps the previous frame.
     void bind_frame(std::function<void(QImage image, bool replace, bool urgent)> fn);
     void bind_request(std::function<void(const std::string &action, const std::string &detail)> fn);
 
@@ -72,14 +70,12 @@ public:
     void settle_card(int width, int height);
     void pointer_card(const char *type, const char *button, double x, double y, int delta);
     void key_card(const char *key);
-    // False when this realm was disabled during the callback.
     bool publish(const std::string &source, const std::string &json);
     void pump();
 
     std::string global_string(const char *name) const;
     bool eval_hook(const std::string &source, const char *filename);
     bool call_hook(const char *function_name);
-    // True when the specifier does not become a loaded module.
     bool import_failed(const char *specifier);
 
 public:

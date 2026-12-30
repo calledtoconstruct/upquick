@@ -175,7 +175,7 @@ int signal_menu(const std::string &page)
     return app.exec();
 }
 
-} // namespace
+}
 
 int main(int argc, char **argv)
 {

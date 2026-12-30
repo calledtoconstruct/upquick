@@ -69,7 +69,7 @@ QImage cover_image(const QImage &source, int width, int height)
     return scaled.copy(x, y, std::min(width, scaled.width() - x), std::min(height, scaled.height() - y));
 }
 
-} // namespace
+}
 
 void DockController::refresh_screens()
 {

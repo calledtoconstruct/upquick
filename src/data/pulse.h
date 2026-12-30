@@ -4,7 +4,6 @@
 
 #include <cstdint>
 
-// libpulse client. start() opens the user Pulse socket. The row test uses VolumeSink instead.
 class PulseVolume {
 public:
     PulseVolume();

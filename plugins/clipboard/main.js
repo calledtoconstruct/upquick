@@ -1,5 +1,3 @@
-// Clipboard history. The watcher stores clips. A click copies one back.
-
 var WIDTH = 480;
 var HEIGHT = 320;
 var HEADER = 36;

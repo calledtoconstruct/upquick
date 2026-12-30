@@ -23,7 +23,7 @@ uint32_t card32(int value)
     return static_cast<uint32_t>(static_cast<int32_t>(value));
 }
 
-} // namespace
+}
 
 DockAtoms intern_dock_atoms(xcb_connection_t *connection)
 {

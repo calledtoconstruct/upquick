@@ -26,7 +26,7 @@ Reply<T> take(T *pointer)
     return Reply<T>(pointer);
 }
 
-} // namespace
+}
 
 int screen_number_from_display(const char *display)
 {

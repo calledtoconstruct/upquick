@@ -17,7 +17,7 @@ int round_axis(double value)
     return static_cast<int>(std::lround(value));
 }
 
-} // namespace
+}
 
 ContentGrant clamp_content(double width, double height, int output_width, int output_height)
 {

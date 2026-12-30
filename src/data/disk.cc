@@ -19,7 +19,7 @@ DiskSnapshot disk_unavailable(std::uint64_t seq)
     return snapshot;
 }
 
-} // namespace
+}
 
 DiskSnapshot disk_from_space(const DiskSpace &space, std::uint64_t seq)
 {
@@ -38,7 +38,6 @@ DiskSnapshot disk_from_space(const DiskSpace &space, std::uint64_t seq)
 DiskSnapshot read_disk(std::uint64_t seq)
 {
     struct statvfs st {};
-    // The root mount is an argument to statvfs, not a snapshot field.
     if (statvfs("/", &st) != 0 || st.f_frsize == 0)
         return disk_from_space(DiskSpace{}, seq);
     if (st.f_blocks > static_cast<std::uint64_t>(-1) / st.f_frsize)

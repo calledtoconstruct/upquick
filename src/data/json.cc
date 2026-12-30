@@ -247,7 +247,7 @@ private:
     std::size_t index_ = 0;
 };
 
-} // namespace
+}
 
 const JsonValue *JsonValue::find(const std::string &key) const
 {

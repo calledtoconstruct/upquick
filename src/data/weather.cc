@@ -9,7 +9,7 @@
 namespace {
 
 constexpr std::size_t kBodyCap = 65536;
-constexpr const char *kForecastPrefix = "https://api.open-meteo.com/v1/forecast?";
+constexpr const char *kForecastPrefix = "https:
 
 const char *kWeekdays[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
 
@@ -144,7 +144,7 @@ std::string day_label(const CivilTime &today, int offset)
     return kWeekdays[weekday_index(year, month, day)];
 }
 
-} // namespace
+}
 
 bool weather_coordinates_ok(double latitude, double longitude)
 {
@@ -172,7 +172,7 @@ bool weather_url_allowed(const std::string &url)
         return false;
     if (url.find('@') != std::string::npos)
         return false;
-    if (url.find("://", prefix.size()) != std::string::npos)
+    if (url.find(":
         return false;
     return true;
 }

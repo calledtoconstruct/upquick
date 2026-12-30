@@ -1,5 +1,3 @@
-// Battery card. Reads the shell battery and theme snapshots only.
-
 var CARD_WIDTH = 220;
 var CARD_HEIGHT = 120;
 

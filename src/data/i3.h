@@ -32,12 +32,9 @@ I3Snapshot i3_pending(std::uint64_t seq);
 I3Snapshot i3_down(std::uint64_t seq);
 std::string i3_json(const I3Snapshot &snapshot);
 
-// Copies name, num, output, focused, visible, and urgent. Drops rect and titles.
 bool i3_parse_workspaces(const std::string &payload, std::vector<I3Workspace> *workspaces);
 bool i3_parse_string_field(const std::string &payload, const char *key, std::string *value);
 
-// Exact subscribe body. Window events still update fullscreen ids.
-// new, close, and move also refresh the tree so occupied chips can change.
 std::string i3_subscribe_payload();
 
 // Sets occupied where a workspace has a descendant with a positive window number.
@@ -51,17 +48,13 @@ bool i3_window_fullscreen_ids(const std::string &payload, std::set<int> *ids);
 
 std::vector<I3Workspace> workspaces_by_index(std::vector<I3Workspace> workspaces);
 std::string workspace_scroll_name(const std::vector<I3Workspace> &workspaces, int direction);
-// Index of the workspace workspace_scroll_name would return. 0 when nothing is selected.
 int workspace_scroll_index(const std::vector<I3Workspace> &workspaces, int direction);
 std::string workspace_command(const std::string &name);
 
-// True when the command reply is a non-empty array and every success field is true.
 bool i3_command_succeeded(const std::string &payload);
 
-// [instance="name"] focus. Empty unless name is [A-Za-z0-9_-]+.
 std::string i3_instance_focus_command(const std::string &instance);
 
-// [con_id="id"] focus. Empty unless id is decimal digits.
 std::string i3_container_focus_command(const std::string &container_id);
 
 // Container id of the node whose window field equals window_id.
@@ -87,7 +80,6 @@ private:
     bool failed_ = false;
 };
 
-// Socket client. connect_path opens the i3 socket. Unit tests do not call it.
 class I3Client {
 public:
     bool connect_path(const std::string &path);
@@ -99,7 +91,6 @@ public:
     I3Phase phase() const;
     const std::string &mode() const;
     const std::vector<I3Workspace> &workspaces() const;
-    // True while the tracked container-id set is non-empty. Ids are not snapshot fields.
     bool fullscreen() const;
     std::uint64_t generation() const;
 

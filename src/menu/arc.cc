@@ -16,7 +16,7 @@ double corner_limit(double screen_w, double screen_h)
     return std::abs(std::atan2(0.0 - cy, 0.0 - ox));
 }
 
-} // namespace
+}
 
 std::vector<ArcCard> place_background_arc(double screen_w, double screen_h, int count, int selected)
 {

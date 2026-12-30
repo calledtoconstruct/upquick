@@ -17,7 +17,7 @@ int clamp_percent(int percent)
     return percent;
 }
 
-} // namespace
+}
 
 CpuSnapshot cpu_from_percent(int percent, std::uint64_t seq)
 {

@@ -40,7 +40,7 @@ bool screen_token(const char *monitor)
     return true;
 }
 
-} // namespace
+}
 
 std::string upquick_lock_path(const char *xdg_runtime_dir,
                               bool runtime_dir_exists,

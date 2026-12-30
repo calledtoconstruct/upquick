@@ -529,7 +529,7 @@ bool candidate_allowed(const PluginProgram &program, const ShellConfig &config)
     return enabled;
 }
 
-} // namespace
+}
 
 ThemeFile read_theme_file(const LoaderEnv &env, const std::string &path)
 {

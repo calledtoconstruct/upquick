@@ -208,7 +208,7 @@ void freeze_value(JSContext *ctx, JSValueConst value, int depth)
     JS_FreePropertyEnum(ctx, tab, len);
 }
 
-} // namespace
+}
 
 struct JsRealm::State {
     struct Sub {
@@ -1427,7 +1427,7 @@ bool bind_fn(JSContext *ctx, JSValueConst obj, const char *name, JSCFunction *fn
     return true;
 }
 
-} // namespace
+}
 
 void JsRealm::State::release()
 {
@@ -1599,7 +1599,7 @@ QImage image_from_asset(const JsAsset &asset)
     return source;
 }
 
-} // namespace
+}
 
 QFont JsRealm::State::text_font(const std::string &font_name, double size, bool size_set) const
 {

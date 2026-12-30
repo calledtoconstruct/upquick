@@ -1,5 +1,3 @@
-// Month readout. Reads the shell time and theme snapshots only.
-
 var CARD_W = 280;
 var CARD_H = 240;
 var YEAR_MIN = 1;

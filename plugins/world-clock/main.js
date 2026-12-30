@@ -1,6 +1,3 @@
-// World clock card. Reads the shell zones and theme snapshots only.
-// Three cities. Each column is a name, a round dial, then a 7-segment time.
-
 var CARD_WIDTH = 468;
 var CARD_HEIGHT = 276;
 var SHOW_COUNT = 3;

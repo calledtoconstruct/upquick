@@ -1,5 +1,3 @@
-// Bluetooth card. The shell owns the window and the bluetoothctl commands.
-
 var WIDTH = 480;
 var HEIGHT = 320;
 var HEADER = 36;

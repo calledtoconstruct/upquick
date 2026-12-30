@@ -149,7 +149,7 @@ int module_pixel_width(const QFontMetrics &text_fm, const QFontMetrics &icon_fm,
     return width;
 }
 
-} // namespace
+}
 
 UpQuickBar::UpQuickBar()
 {

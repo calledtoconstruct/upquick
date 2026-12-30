@@ -569,7 +569,7 @@ std::string json_string_field(const JsonValue &root, const char *key)
     return value->text;
 }
 
-} // namespace
+}
 
 bool request_action_ok(const std::string &action)
 {
@@ -1009,7 +1009,6 @@ bool desk_name_text_ok(const std::string &text)
     return true;
 }
 
-// Primary outputs first, then the others, each in the order the JSON listed them.
 std::vector<std::string> desk_output_names(const std::string &screens)
 {
     std::vector<std::string> primary;
@@ -1087,7 +1086,6 @@ std::vector<std::string> desk_output_names(const std::string &screens)
     return kept;
 }
 
-// A saved line is used only when it has one count per output, each at least 1, summing to the pool.
 std::vector<int> saved_desk_split(const std::string &folder, int outputs)
 {
     std::vector<int> counts;

@@ -32,5 +32,4 @@ TimeSnapshot time_from_civil(const CivilTime &civil, std::uint64_t seq);
 TimeSnapshot time_now(std::uint64_t seq);
 std::string time_json(const TimeSnapshot &snapshot);
 
-// Bar date label. YYYY-MM-DD HH:MM, or the unavailable mark.
 std::string date_label(const TimeSnapshot &snapshot);
