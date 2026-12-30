@@ -4,6 +4,8 @@
 #include "menu/catalog.h"
 
 #include <QApplication>
+#include <QObject>
+#include <QTimer>
 
 #include <chrono>
 #include <cstdio>
@@ -46,14 +48,55 @@ int wait_for_pick()
     return 1;
 }
 
+int print_pick_reply(std::string reply)
+{
+    while (!reply.empty() && (reply.back() == '\n' || reply.back() == '\r'))
+        reply.pop_back();
+    if (reply.empty())
+        return 1;
+    std::fputs(reply.c_str(), stdout);
+    std::fputc('\n', stdout);
+    return 0;
+}
+
+int run_temporary_pick(const std::string &body)
+{
+    const auto process_start = std::chrono::steady_clock::now();
+    int app_argc = 1;
+    char name[] = "upquick";
+    char *app_argv[] = {name, nullptr};
+    QApplication app(app_argc, app_argv);
+    QApplication::setApplicationName(QStringLiteral("upquick"));
+    app.setQuitOnLastWindowClosed(false);
+    UpQuickBar bar;
+    DockController controller(&bar);
+    if (!controller.start(process_start))
+        return 1;
+    if (!upquick_write_runtime("pick", body))
+        return 1;
+
+    std::string reply;
+    bool got = false;
+    QTimer timer;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+    QObject::connect(&timer, &QTimer::timeout, &app, [&]() {
+        if (upquick_take_runtime("pick-reply", &reply)) {
+            got = true;
+            app.quit();
+            return;
+        }
+        if (std::chrono::steady_clock::now() >= deadline)
+            app.quit();
+    });
+    timer.start(50);
+    app.exec();
+    if (!got)
+        return 1;
+    return print_pick_reply(reply);
+}
+
 int signal_pick(const std::string &title)
 {
-    bool busy = false;
-    {
-        ProcessLock lock;
-        if (lock.acquire_immediate(&busy) || !busy)
-            return 1;
-    }
     std::string stale;
     upquick_take_runtime("pick-reply", &stale);
     std::string body = one_line(title);
@@ -70,9 +113,19 @@ int signal_pick(const std::string &title)
     }
     if (rows == 0)
         return 1;
-    if (!upquick_write_runtime("pick", body))
-        return 1;
-    return wait_for_pick();
+
+    ProcessLock lock;
+    bool busy = false;
+    if (!lock.acquire_immediate(&busy)) {
+        if (!busy) {
+            std::fprintf(stderr, "upquick: lock busy\n");
+            return 1;
+        }
+        if (!upquick_write_runtime("pick", body))
+            return 1;
+        return wait_for_pick();
+    }
+    return run_temporary_pick(body);
 }
 
 int signal_desk_edit()
