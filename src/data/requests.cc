@@ -1578,15 +1578,15 @@ ShellRequest shell_request(const std::string &action, const std::string &detail,
     if (action == "layout-toggle")
         return spawn_request({"up-layout-toggle"});
     if (action == "logout")
-        return spawn_request({"i3-msg", "exit"});
+        return spawn_request({"up-session-action", "logout"});
     if (action == "suspend")
         return spawn_request({"systemctl", "suspend", "--no-ask-password"});
     if (action == "hibernate")
         return spawn_request({"systemctl", "hibernate", "--no-ask-password"});
     if (action == "reboot")
-        return spawn_request({"systemctl", "reboot", "--no-ask-password"});
+        return spawn_request({"up-session-action", "reboot"});
     if (action == "poweroff")
-        return spawn_request({"systemctl", "poweroff", "--no-ask-password"});
+        return spawn_request({"up-session-action", "poweroff"});
     if (action == "update")
         return spawn_request({"alacritty", "-e", "sudo", "-E", "up-update"});
     if (action == "add-user")
