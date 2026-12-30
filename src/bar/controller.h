@@ -219,6 +219,7 @@ private:
     bool screens_sampled_ = false;
     std::string screens_cache_ = "{\"outputs\":[]}";
     std::string bluetooth_cache_ = "{\"available\":false,\"powered\":false,\"devices\":[]}";
+    FileTextCache bluetooth_file_;
     std::string pick_title_;
     std::vector<std::string> pick_rows_;
     bool pick_waiting_ = false;

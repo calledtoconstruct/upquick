@@ -553,8 +553,11 @@ void DockController::hold_primary_lock()
 {
     if (primary_held_)
         return;
-    if (primary_lock_.acquire_primary())
+    if (primary_lock_.acquire_primary()) {
         primary_held_ = true;
+        if (timers_started_)
+            sample_bluetooth();
+    }
 }
 
 namespace {
@@ -620,9 +623,18 @@ void set_desk_editing(bool on, const std::string &owner)
 // A change to any of them refreshes the screens snapshot.
 std::string saved_desk_stamp()
 {
-    return desk_file("desk-mode") + "\n" + desk_file("desk-split") + "\n" + desk_file("desk-names") + "\n"
-        + desk_file("desk-editing") + "\n" + desk_file("desk-cells") + "\n" + desk_file("desk-place-error") + "\n"
-        + desk_file("night-light");
+    static FileTextCache caches[7];
+    static const char *const names[] = {"desk-mode", "desk-split", "desk-names", "desk-editing",
+                                        "desk-cells", "desk-place-error", "night-light"};
+    const std::string dir = desk_up_dir();
+    std::string stamp;
+    for (int i = 0; i < 7; ++i) {
+        if (i != 0)
+            stamp += "\n";
+        if (!dir.empty())
+            stamp += cached_file_text(dir + "/" + names[i], &caches[i], 0);
+    }
+    return stamp;
 }
 
 // Missing enabled counts as on. A pin that is not listed is off.
@@ -673,6 +685,14 @@ void DockController::poll_inputs()
     // takes the keyboard without waiting for the next one-second sample.
     sync_desk_keyboard();
     poll_signals();
+    if (!primary_held_) {
+        const std::string path = upquick_runtime_path("bluetooth");
+        const std::string text = cached_file_text(path, &bluetooth_file_, 65536);
+        if (!text.empty() && text != bluetooth_cache_) {
+            bluetooth_cache_ = text;
+            publish();
+        }
+    }
     if (pulse_ != nullptr) {
         pulse_->iterate();
         if (pulse_->generation() != pulse_generation_) {

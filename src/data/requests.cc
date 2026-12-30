@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -16,9 +17,12 @@
 #include <utility>
 #include <vector>
 
+#include <fcntl.h>
 #include <spawn.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -887,6 +891,40 @@ bool append_notification(const std::string &home, const std::string &app, const 
     const std::string folder = state_up(home);
     if (folder.empty())
         return false;
+    if (!mkdir_p(folder))
+        return false;
+    const std::string lock_path = folder + "/notifications.lock";
+    const int lock_fd = open(lock_path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (lock_fd < 0)
+        return false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
+    bool locked = false;
+    for (;;) {
+        if (flock(lock_fd, LOCK_EX | LOCK_NB) == 0) {
+            locked = true;
+            break;
+        }
+        if (errno != EWOULDBLOCK && errno != EAGAIN)
+            break;
+        if (std::chrono::steady_clock::now() >= deadline)
+            break;
+        const struct timespec step{0, 20 * 1000 * 1000};
+        nanosleep(&step, nullptr);
+    }
+    if (!locked) {
+        close(lock_fd);
+        return false;
+    }
+    struct NotificationLock {
+        int fd;
+        ~NotificationLock()
+        {
+            if (fd >= 0) {
+                flock(fd, LOCK_UN);
+                close(fd);
+            }
+        }
+    } held{lock_fd};
     const std::string path = folder + "/notifications.jsonl";
     const long long now = static_cast<long long>(std::time(nullptr));
     const std::string existing = read_tail(path, 1024 * 1024);

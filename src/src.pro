@@ -34,6 +34,7 @@ SOURCES = \
     menu/catalog.cc \
     menu/arc.cc \
     menu/background.cc \
+    menu/dismiss.cc \
     menu/window.cc \
     menu/host.cc \
     x11/atoms.cc \
@@ -72,6 +73,7 @@ HEADERS = \
     menu/catalog.h \
     menu/arc.h \
     menu/background.h \
+    menu/dismiss.h \
     menu/window.h \
     x11/atoms.h \
     x11/outputs.h \

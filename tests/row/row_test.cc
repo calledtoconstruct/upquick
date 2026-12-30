@@ -1,5 +1,6 @@
 #include "bar/icons.h"
 #include "bar/layout.h"
+#include "menu/dismiss.h"
 #include "data/actions.h"
 #include "data/battery.h"
 #include "data/cpu.h"
@@ -1536,6 +1537,68 @@ void check_displays_name_card()
     expect(!displays_sheet_open("", true), "a missing flag keeps the Displays sheet closed", __LINE__);
 }
 
+void check_cached_file_text()
+{
+    const std::string path = "/tmp/upquick-cache-" + std::to_string(::getpid());
+    {
+        std::ofstream output(path);
+        output << "one";
+    }
+    FileTextCache cache;
+    expect(cached_file_text(path, &cache, 0) == "one", "the first read returns the file", __LINE__);
+    expect(cache.reads == 1, "the first read counts one content read", __LINE__);
+    expect(cached_file_text(path, &cache, 0) == "one", "an unchanged file returns the remembered text", __LINE__);
+    expect(cache.reads == 1, "an unchanged file is not read again", __LINE__);
+    {
+        std::ofstream output(path);
+        output << "two";
+    }
+    expect(cached_file_text(path, &cache, 0) == "two", "a rewritten file is read again", __LINE__);
+    expect(cache.reads == 2, "a rewritten file counts a second content read", __LINE__);
+    ::unlink(path.c_str());
+    expect(cached_file_text(path, &cache, 0).empty(), "a missing file reads as empty", __LINE__);
+}
+
+void check_plugin_order_cache()
+{
+    const std::string dir = "/tmp/upquick-order-cache-" + std::to_string(::getpid());
+    ::mkdir(dir.c_str(), 0700);
+    ::mkdir((dir + "/upquick").c_str(), 0700);
+    const char *saved = std::getenv("XDG_CONFIG_HOME");
+    const std::string previous = saved == nullptr ? std::string() : saved;
+    const bool had = saved != nullptr;
+    setenv("XDG_CONFIG_HOME", dir.c_str(), 1);
+    {
+        std::ofstream output(dir + "/upquick/bar-order");
+        output << "date\n";
+    }
+    const std::vector<std::string> first = load_plugin_order();
+    expect(!first.empty() && first.front() == "date", "the cached order starts with the file", __LINE__);
+    {
+        std::ofstream output(dir + "/upquick/bar-order");
+        output << "weather\n";
+    }
+    const std::vector<std::string> second = load_plugin_order();
+    expect(!second.empty() && second.front() == "weather", "a rewritten order file is read again", __LINE__);
+    if (had)
+        setenv("XDG_CONFIG_HOME", previous.c_str(), 1);
+    else
+        unsetenv("XDG_CONFIG_HOME");
+    ::unlink((dir + "/upquick/bar-order").c_str());
+    ::rmdir((dir + "/upquick").c_str());
+    ::rmdir(dir.c_str());
+}
+
+void check_menu_outside_press()
+{
+    expect(menu_outside_press(1, 2, 1, 10, 10, 480, 320), "a press on another window closes the menu", __LINE__);
+    expect(!menu_outside_press(1, 1, 1, 40, 50, 480, 320), "a press inside the menu stays on the menu", __LINE__);
+    expect(menu_outside_press(1, 1, 1, -4, 10, 480, 320), "a grabbed press outside the menu closes it", __LINE__);
+    expect(menu_outside_press(1, 1, 1, 480, 10, 480, 320), "a grabbed press past the right edge closes the menu", __LINE__);
+    expect(!menu_outside_press(4, 1, 1, -4, 10, 480, 320), "wheel up outside does not close the menu", __LINE__);
+    expect(!menu_outside_press(5, 2, 1, 10, 10, 480, 320), "wheel down outside does not close the menu", __LINE__);
+}
+
 } // namespace
 
 int main()
@@ -1562,6 +1625,9 @@ int main()
     check_desk_divider_focus();
     check_absent_hardware();
     check_displays_name_card();
+    check_menu_outside_press();
+    check_cached_file_text();
+    check_plugin_order_cache();
     if (g_failures != 0) {
         std::fprintf(stderr, "upquick: row_test %d failed\n", g_failures);
         return 1;
