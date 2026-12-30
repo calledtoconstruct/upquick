@@ -55,12 +55,6 @@ struct Fd {
         return fd;
     }
 
-    int release()
-    {
-        const int value = fd;
-        fd = -1;
-        return value;
-    }
 };
 
 std::string trim_slash(std::string path)

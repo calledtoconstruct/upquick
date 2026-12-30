@@ -45,8 +45,6 @@
 #include <signal.h>
 #include <unistd.h>
 #include <sys/stat.h>
-#include <signal.h>
-#include <unistd.h>
 #include <xcb/randr.h>
 #include <xcb/xcb.h>
 
