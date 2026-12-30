@@ -83,5 +83,7 @@ std::string menu_page_json(const std::string &page);
 bool menu_page_name(const std::string &page);
 bool tool_page_name(const std::string &page);
 
+// Runs argv with posix_spawnp, no shell. Caps the read at 64 KiB and 5 seconds.
+// A timeout returns empty rather than a partial read.
 std::string capture_stdout(const std::vector<std::string> &argv);
 std::vector<std::string> capture_stdout_all(const std::vector<std::vector<std::string>> &commands);

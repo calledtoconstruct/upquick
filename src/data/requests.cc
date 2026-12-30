@@ -27,7 +27,6 @@
 
 extern char **environ;
 
-std::string config_root(const std::string &home);
 std::string config_up(const std::string &home);
 
 namespace {
@@ -556,7 +555,7 @@ std::string json_string_field(const JsonValue &root, const char *key)
 
 }
 
-std::string config_root(const std::string &home)
+static std::string config_root(const std::string &home)
 {
     const char *xdg = std::getenv("XDG_CONFIG_HOME");
     if (xdg != nullptr && xdg[0] != '\0')

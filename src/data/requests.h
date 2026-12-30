@@ -5,7 +5,9 @@
 
 // A plugin asks for one of these. It cannot pass a command line.
 bool request_action_ok(const std::string &action);
+// Empty is allowed. A detail is a short label: no slash, no leading dash, no "..".
 bool request_detail_ok(const std::string &detail);
+// Action-specific detail rules. pick-choose, monitor-keep, and apply-wallpaper are wider.
 bool request_payload_ok(const std::string &action, const std::string &detail);
 
 enum class RequestKind { Unknown, Spawn, Internal, Unbound };

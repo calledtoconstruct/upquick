@@ -57,6 +57,7 @@ public:
     std::vector<std::vector<std::string>> recorded;
     int posix_spawns = 0;
 
+    // A shell argv is refused.
     bool replace_argv(const std::string &id, const std::vector<std::string> &argv);
     // True when config replaced this id. The built-in disk-usage focus rule
     // does not apply to a replacement.

@@ -70,12 +70,14 @@ public:
     void settle_card(int width, int height);
     void pointer_card(const char *type, const char *button, double x, double y, int delta);
     void key_card(const char *key);
+    // False when this realm was disabled during the callback.
     bool publish(const std::string &source, const std::string &json);
     void pump();
 
     std::string global_string(const char *name) const;
     bool eval_hook(const std::string &source, const char *filename);
     bool call_hook(const char *function_name);
+    // True when the specifier does not become a loaded module.
     bool import_failed(const char *specifier);
 
 public:

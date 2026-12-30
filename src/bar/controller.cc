@@ -668,6 +668,8 @@ void DockController::poll_inputs()
             }
         }
     }
+    // The other bar releases on its own poll. Retry here so this bar
+    // takes the keyboard without waiting for the next one-second sample.
     sync_desk_keyboard();
     poll_signals();
     if (!primary_held_) {
