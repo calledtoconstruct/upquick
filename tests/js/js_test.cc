@@ -802,6 +802,8 @@ void check_hardware_requests()
     expect(together.kind == RequestKind::Unbound, "together is no longer a mode", __LINE__);
     const ShellRequest listed = shell_request("workspace-mode", "list", "/tmp", "/up", "");
     expect(listed.kind == RequestKind::Unbound, "one list is no longer a mode", __LINE__);
+    const ShellRequest version = shell_request("version", "", "/tmp", "/up", "");
+    expect(same_argv(version.argv, {"up-version", "--notify"}), "version shows the installed release", __LINE__);
     const ShellRequest bad_mode = shell_request("workspace-mode", "sideways", "/tmp", "/up", "");
     expect(bad_mode.kind == RequestKind::Unbound, "an unknown desk mode is rejected", __LINE__);
     const ShellRequest mirror = shell_request("monitor-role", "mirror HDMI-1", "/tmp", "/up", "");

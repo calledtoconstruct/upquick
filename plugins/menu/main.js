@@ -102,6 +102,7 @@ var tree = {
     { label: "Add User", action: "add-user" },
     { label: "Agent", action: "agent" },
     { label: "Crash capture", action: "crash-capture" },
+    { label: "Version", action: "version" },
     { label: "Notifications", action: "open-plugin", detail: "notifications" },
     { label: "AI usage", action: "open-plugin", detail: "ai-usage" }
   ],
