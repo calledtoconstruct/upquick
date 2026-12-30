@@ -9,7 +9,7 @@
 namespace {
 
 constexpr std::size_t kBodyCap = 65536;
-constexpr const char *kForecastPrefix = "https:
+constexpr const char *kForecastPrefix = "https://api.open-meteo.com/v1/forecast?";
 
 const char *kWeekdays[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
 
@@ -172,7 +172,7 @@ bool weather_url_allowed(const std::string &url)
         return false;
     if (url.find('@') != std::string::npos)
         return false;
-    if (url.find(":
+    if (url.find("://", prefix.size()) != std::string::npos)
         return false;
     return true;
 }
