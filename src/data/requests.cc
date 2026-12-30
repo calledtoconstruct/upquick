@@ -27,6 +27,7 @@
 
 extern char **environ;
 
+static std::string config_root(const std::string &home);
 std::string config_up(const std::string &home);
 
 namespace {
