@@ -37,6 +37,30 @@ bool desk_name_char(unsigned char c)
 constexpr int kNameCardWidth = 160;
 constexpr int kNameCardHeight = 36;
 
+QColor color_from_hex(const std::string &hex, const QColor &fallback)
+{
+    if (hex.size() != 7 || hex[0] != '#')
+        return fallback;
+    auto nibble = [](char c) -> int {
+        if (c >= '0' && c <= '9')
+            return c - '0';
+        if (c >= 'a' && c <= 'f')
+            return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F')
+            return c - 'A' + 10;
+        return -1;
+    };
+    int channels[3];
+    for (int i = 0; i < 3; ++i) {
+        const int hi = nibble(hex[static_cast<std::size_t>(1 + i * 2)]);
+        const int lo = nibble(hex[static_cast<std::size_t>(2 + i * 2)]);
+        if (hi < 0 || lo < 0)
+            return fallback;
+        channels[i] = hi * 16 + lo;
+    }
+    return QColor(channels[0], channels[1], channels[2]);
+}
+
 class NameCard : public QWidget {
 public:
     NameCard()
@@ -81,40 +105,16 @@ protected:
     void paintEvent(QPaintEvent *) override
     {
         QPainter painter(this);
-        painter.fillRect(rect(), color_from(background_, QColor(0x1e, 0x1e, 0x2e)));
+        painter.fillRect(rect(), color_from_hex(background_, QColor(0x1e, 0x1e, 0x2e)));
         QFont font(QString::fromStdString(font_family_.empty() ? kThemeFont : font_family_));
         font.setPixelSize(font_px_ > 0 ? font_px_ : kThemeFontPx);
         font.setStyleHint(QFont::Monospace);
         painter.setFont(font);
-        painter.setPen(color_from(foreground_, QColor(0xcd, 0xd6, 0xf4)));
+        painter.setPen(color_from_hex(foreground_, QColor(0xcd, 0xd6, 0xf4)));
         painter.drawText(rect(), Qt::AlignCenter, QString::fromUtf8(name_.c_str()));
     }
 
 private:
-    static QColor color_from(const std::string &hex, const QColor &fallback)
-    {
-        if (hex.size() != 7 || hex[0] != '#')
-            return fallback;
-        auto nibble = [](char c) -> int {
-            if (c >= '0' && c <= '9')
-                return c - '0';
-            if (c >= 'a' && c <= 'f')
-                return c - 'a' + 10;
-            if (c >= 'A' && c <= 'F')
-                return c - 'A' + 10;
-            return -1;
-        };
-        int channels[3];
-        for (int i = 0; i < 3; ++i) {
-            const int hi = nibble(hex[static_cast<std::size_t>(1 + i * 2)]);
-            const int lo = nibble(hex[static_cast<std::size_t>(2 + i * 2)]);
-            if (hi < 0 || lo < 0)
-                return fallback;
-            channels[i] = hi * 16 + lo;
-        }
-        return QColor(channels[0], channels[1], channels[2]);
-    }
-
     void apply_x11()
     {
         auto *x11 = qApp == nullptr ? nullptr : qApp->nativeInterface<QNativeInterface::QX11Application>();
@@ -163,7 +163,7 @@ UpQuickBar::UpQuickBar()
     setFixedHeight(kBarHeightPx);
     setAutoFillBackground(true);
     QPalette palette = this->palette();
-    palette.setColor(QPalette::Window, color_from(kThemeBackground, QColor(0x1e, 0x1e, 0x2e)));
+    palette.setColor(QPalette::Window, color_from_hex(kThemeBackground, QColor(0x1e, 0x1e, 0x2e)));
     setPalette(palette);
     gesture_timer_ = new QTimer(this);
     gesture_timer_->setSingleShot(true);
@@ -223,7 +223,7 @@ void UpQuickBar::set_row(const BarRow &row)
     if (row_.height > 0)
         setFixedHeight(row_.height);
     QPalette palette = this->palette();
-    palette.setColor(QPalette::Window, color_from(row_.background, QColor(0x1e, 0x1e, 0x2e)));
+    palette.setColor(QPalette::Window, color_from_hex(row_.background, QColor(0x1e, 0x1e, 0x2e)));
     setPalette(palette);
     if (name_card_ != nullptr && name_card_->isVisible()) {
         static_cast<NameCard *>(name_card_)
@@ -256,30 +256,6 @@ void UpQuickBar::set_name_card(bool show, const std::string &name, int output_x,
     name_card_w_ = output_width;
     name_card_h_ = output_height;
     card->show_at(x, y);
-}
-
-QColor UpQuickBar::color_from(const std::string &hex, const QColor &fallback) const
-{
-    if (hex.size() != 7 || hex[0] != '#')
-        return fallback;
-    auto nibble = [](char c) -> int {
-        if (c >= '0' && c <= '9')
-            return c - '0';
-        if (c >= 'a' && c <= 'f')
-            return c - 'a' + 10;
-        if (c >= 'A' && c <= 'F')
-            return c - 'A' + 10;
-        return -1;
-    };
-    int channels[3];
-    for (int i = 0; i < 3; ++i) {
-        const int hi = nibble(hex[static_cast<std::size_t>(1 + i * 2)]);
-        const int lo = nibble(hex[static_cast<std::size_t>(2 + i * 2)]);
-        if (hi < 0 || lo < 0)
-            return fallback;
-        channels[i] = hi * 16 + lo;
-    }
-    return QColor(channels[0], channels[1], channels[2]);
 }
 
 xcb_connection_t *UpQuickBar::connection() const
@@ -408,9 +384,9 @@ void UpQuickBar::paintEvent(QPaintEvent *)
 {
     sync_caret();
     QPainter painter(this);
-    const QColor background = color_from(row_.background, QColor(0x1e, 0x1e, 0x2e));
-    const QColor foreground = color_from(row_.foreground, QColor(0xcd, 0xd6, 0xf4));
-    const QColor accent = color_from(row_.accent, QColor(0x89, 0xb4, 0xfa));
+    const QColor background = color_from_hex(row_.background, QColor(0x1e, 0x1e, 0x2e));
+    const QColor foreground = color_from_hex(row_.foreground, QColor(0xcd, 0xd6, 0xf4));
+    const QColor accent = color_from_hex(row_.accent, QColor(0x89, 0xb4, 0xfa));
     painter.fillRect(rect(), background);
     hits_.clear();
 
@@ -426,7 +402,7 @@ void UpQuickBar::paintEvent(QPaintEvent *)
     const int baseline = (height() + text_fm.ascent() - text_fm.descent()) / 2;
     const QString gap = QString::fromUtf8((" " + row_.separator + " ").c_str());
     const int gap_width = text_fm.horizontalAdvance(gap);
-    const QColor gap_color = color_from(row_.separator_color, accent);
+    const QColor gap_color = color_from_hex(row_.separator_color, accent);
 
     auto draw_module = [&](int x, const ModuleView &module) -> int {
         const int start = x;
@@ -437,15 +413,15 @@ void UpQuickBar::paintEvent(QPaintEvent *)
             const QString text = QString::fromUtf8(module.text.c_str());
             const int width = desk_chip_width(text_fm.horizontalAdvance(text), space);
             if (chip)
-                painter.fillRect(QRect(x, 0, width, height()), color_from(module.background, accent));
+                painter.fillRect(QRect(x, 0, width, height()), color_from_hex(module.background, accent));
             painter.setFont(text_font);
-            painter.setPen(color_from(module.text_color, chip ? background : foreground));
+            painter.setPen(color_from_hex(module.text_color, chip ? background : foreground));
             painter.drawText(QRect(x, 0, width, height()), Qt::AlignCenter, text);
             if (module.id == "workspace") {
                 const bool naming = keyboard_edit_ && module.workspace_index == selected_index_;
                 const DeskChipFrame frame = desk_chip_frame(row_.desk_editing || keyboard_edit_, naming);
                 const QColor mark =
-                    color_from(desk_mark_color(chip, row_.accent, row_.background), accent);
+                    color_from_hex(desk_mark_color(chip, row_.accent, row_.background), accent);
                 const int text_width = text_fm.horizontalAdvance(text);
                 const bool caret_on = !naming || desk_caret_visible(caret_elapsed_ms(), caret_period_ms_);
                 for (const DeskPaintRect &piece : desk_chip_marks(frame, x, width, height(), text_width, caret_on)) {
@@ -454,7 +430,7 @@ void UpQuickBar::paintEvent(QPaintEvent *)
                 }
             } else if (module.id == "desk-divider" && keyboard_edit_
                        && module.workspace_index == selected_divider_) {
-                const QColor mark = color_from(row_.accent, accent);
+                const QColor mark = color_from_hex(row_.accent, accent);
                 for (const DeskPaintRect &piece :
                      desk_chip_marks(DeskChipFrame::Naming, x, width, height(), 0, false)) {
                     if (piece.width > 0 && piece.height > 0)
@@ -467,14 +443,14 @@ void UpQuickBar::paintEvent(QPaintEvent *)
         int cursor = x;
         if (!module.icon.empty()) {
             painter.setFont(icon_font);
-            painter.setPen(color_from(module.icon_color, accent));
+            painter.setPen(color_from_hex(module.icon_color, accent));
             const QString icon = QString::fromUtf8(module.icon.c_str());
             painter.drawText(cursor, baseline, icon);
             cursor += icon_fm.horizontalAdvance(icon);
         }
         if (!module.text.empty()) {
             painter.setFont(text_font);
-            painter.setPen(color_from(module.text_color, foreground));
+            painter.setPen(color_from_hex(module.text_color, foreground));
             const QString text = QString::fromUtf8(module.text.c_str());
             painter.drawText(cursor, baseline, text);
             cursor += text_fm.horizontalAdvance(text);

@@ -562,13 +562,7 @@ namespace {
 
 std::string desk_up_dir()
 {
-    const char *xdg = std::getenv("XDG_CONFIG_HOME");
-    if (xdg != nullptr && xdg[0] != '\0')
-        return std::string(xdg) + "/up";
-    const std::string home = passwd_home();
-    if (home.empty())
-        return {};
-    return home + "/.config/up";
+    return config_up(passwd_home());
 }
 
 std::string desk_file(const char *name)

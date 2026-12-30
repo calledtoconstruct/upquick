@@ -50,7 +50,6 @@ private:
     xcb_connection_t *connection() const;
     void ensure_atoms();
     void write_x11();
-    QColor color_from(const std::string &hex, const QColor &fallback) const;
     void handle_workspace_press(const ModuleView &module, const QRect &rect);
     void begin_chip_press(const ModuleView &module, const QRect &rect);
     void open_desk_edit();

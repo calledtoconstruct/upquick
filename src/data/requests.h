@@ -21,6 +21,7 @@ bool commit_shell_write(const std::string &action, const std::string &detail, co
 
 std::string power_state_json(const std::string &home);
 
+std::string config_up(const std::string &home);
 std::string attach_desk(const std::string &screens, const std::string &home);
 std::string lock_state_json(const std::string &home);
 std::string notifications_state_json(const std::string &home);

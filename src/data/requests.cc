@@ -27,6 +27,9 @@
 
 extern char **environ;
 
+std::string config_root(const std::string &home);
+std::string config_up(const std::string &home);
+
 namespace {
 
 ShellRequest unknown_request()
@@ -69,24 +72,6 @@ std::string root_of(const std::string &up_root)
 std::string script_path(const std::string &up_root, const char *name)
 {
     return root_of(up_root) + "/configs/scripts/" + name;
-}
-
-std::string config_root(const std::string &home)
-{
-    const char *xdg = std::getenv("XDG_CONFIG_HOME");
-    if (xdg != nullptr && xdg[0] != '\0')
-        return xdg;
-    if (home.empty())
-        return {};
-    return home + "/.config";
-}
-
-std::string config_up(const std::string &home)
-{
-    const std::string root = config_root(home);
-    if (root.empty())
-        return {};
-    return root + "/up";
 }
 
 std::string state_up(const std::string &home)
@@ -569,6 +554,24 @@ std::string json_string_field(const JsonValue &root, const char *key)
     return value->text;
 }
 
+}
+
+std::string config_root(const std::string &home)
+{
+    const char *xdg = std::getenv("XDG_CONFIG_HOME");
+    if (xdg != nullptr && xdg[0] != '\0')
+        return xdg;
+    if (home.empty())
+        return {};
+    return home + "/.config";
+}
+
+std::string config_up(const std::string &home)
+{
+    const std::string root = config_root(home);
+    if (root.empty())
+        return {};
+    return root + "/up";
 }
 
 bool request_action_ok(const std::string &action)
