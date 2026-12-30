@@ -4,7 +4,9 @@ var WIDTH = 480;
 var HEIGHT = 320;
 var HEADER = 36;
 var ROW = 28;
+var VISIBLE = 9;
 var cursor = 0;
+var scroll = 0;
 var rows = [];
 var shown = "";
 var shellApi = null;
@@ -26,26 +28,34 @@ function clipLabel(text) {
   return flat;
 }
 
+function keepCursorVisible() {
+  if (cursor < scroll)
+    scroll = cursor;
+  if (cursor >= scroll + VISIBLE)
+    scroll = cursor - VISIBLE + 1;
+  if (scroll < 0)
+    scroll = 0;
+  var maxScroll = rows.length > VISIBLE ? rows.length - VISIBLE : 0;
+  if (scroll > maxScroll)
+    scroll = maxScroll;
+}
+
 function loadRows() {
   rows = [];
-  shown = "";
   try {
     var snap = shellApi.data.get("clipboard");
     var items = snap && snap.items ? snap.items : [];
     var index = 0;
-    while (index < items.length && rows.length < 8) {
+    while (index < items.length) {
       var item = items[index];
       var text = item && typeof item.text === "string" ? item.text : "";
       var label = clipLabel(text);
-      if (label) {
+      if (label)
         rows.push({ label: label, action: "clipboard-copy", detail: String(index) });
-        shown += label + "\n";
-      }
       index += 1;
     }
   } catch (error) {
     rows = [];
-    shown = "";
   }
   if (!rows.length)
     rows.push({ label: "No clips yet", action: "", detail: "" });
@@ -54,6 +64,19 @@ function loadRows() {
     cursor = rows.length - 1;
   if (cursor < 0)
     cursor = 0;
+  keepCursorVisible();
+  noteShown();
+}
+
+function noteShown() {
+  shown = "";
+  var index = 0;
+  while (index < VISIBLE && scroll + index < rows.length) {
+    var row = rows[scroll + index];
+    if (row.label !== "Back")
+      shown += row.label + "\n";
+    index += 1;
+  }
 }
 
 function hexColor(value, fallback) {
@@ -88,17 +111,40 @@ function paint(ctx) {
   ctx.fillRect(0, 0, WIDTH, HEIGHT, colors.background);
   ctx.fillText("Clipboard", 16, 18, { size: 14, color: colors.accent, align: "left", baseline: "middle" });
   var index = 0;
-  while (index < rows.length && index < 9) {
+  while (index < VISIBLE && scroll + index < rows.length) {
+    var row = scroll + index;
     var y = HEADER + index * ROW;
-    if (index === cursor)
+    if (row === cursor)
       ctx.fillRect(8, y + 2, WIDTH - 16, ROW - 4, colors.accent);
-    ctx.fillText(rows[index].label, 16, y + ROW / 2, {
+    ctx.fillText(rows[row].label, 16, y + ROW / 2, {
       size: 13,
-      color: index === cursor ? colors.background : colors.foreground,
+      color: row === cursor ? colors.background : colors.foreground,
       align: "left",
       baseline: "middle"
     });
     index += 1;
+  }
+}
+
+function rowAt(y) {
+  if (typeof y !== "number" || y !== y)
+    return -1;
+  var slot = Math.floor((y - HEADER) / ROW);
+  if (slot < 0 || slot >= VISIBLE)
+    return -1;
+  var index = scroll + slot;
+  if (index >= rows.length)
+    return -1;
+  return index;
+}
+
+function ask(row) {
+  if (!row || !row.action)
+    return;
+  try {
+    shellApi.request(row.action, row.detail);
+  } catch (error) {
+    void error;
   }
 }
 
@@ -107,46 +153,57 @@ function load(shell) {
   shell.onSurface = function (surface) {
     surface.requestSize({ width: WIDTH, height: HEIGHT });
     surface.onShow = function () {
+      cursor = 0;
+      scroll = 0;
       loadRows();
     };
     surface.onKey = function (event) {
       var key = event && event.key ? event.key : "";
-      if (key === "Up" && cursor > 0)
+      if (key === "Up" && cursor > 0) {
         cursor -= 1;
-      else if (key === "Down" && cursor + 1 < rows.length)
+        keepCursorVisible();
+        noteShown();
+      } else if (key === "Down" && cursor + 1 < rows.length) {
         cursor += 1;
-      else if (key === "Escape") {
+        keepCursorVisible();
+        noteShown();
+      } else if (key === "Escape") {
         try {
           shellApi.request("open-plugin", "menu");
         } catch (error) {
           void error;
         }
       } else if (key === "Return" && rows[cursor] && rows[cursor].action) {
-        try {
-          shellApi.request(rows[cursor].action, rows[cursor].detail);
-        } catch (error) {
-          void error;
-        }
+        ask(rows[cursor]);
       }
       surface.invalidate();
     };
     surface.onPointer = function (event) {
-      if (!event || event.type !== "up" || event.button !== "left")
+      if (!event)
         return;
-      var y = event.y;
-      if (typeof y !== "number" || y !== y)
+      if (event.type === "wheel") {
+        var delta = event.delta;
+        if (delta < 0 && scroll + VISIBLE < rows.length)
+          scroll += 1;
+        else if (delta > 0 && scroll > 0)
+          scroll -= 1;
+        if (cursor < scroll)
+          cursor = scroll;
+        if (cursor >= scroll + VISIBLE)
+          cursor = scroll + VISIBLE - 1;
+        if (cursor >= rows.length)
+          cursor = rows.length > 0 ? rows.length - 1 : 0;
+        noteShown();
+        surface.invalidate();
         return;
-      var slot = Math.floor((y - HEADER) / ROW);
-      if (slot < 0 || slot >= rows.length || slot >= 9)
+      }
+      if (event.type !== "up" || event.button !== "left")
+        return;
+      var slot = rowAt(event.y);
+      if (slot < 0)
         return;
       cursor = slot;
-      if (rows[slot] && rows[slot].action) {
-        try {
-          shellApi.request(rows[slot].action, rows[slot].detail);
-        } catch (error) {
-          void error;
-        }
-      }
+      ask(rows[slot]);
       surface.invalidate();
     };
     surface.onDraw = function (ctx) {

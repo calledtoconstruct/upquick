@@ -9,6 +9,8 @@
 #include <iterator>
 #include <string>
 
+#include <sys/stat.h>
+
 namespace {
 
 ModuleView plain(const std::string &id, const char *icon, const std::string &text,
@@ -180,6 +182,42 @@ std::vector<std::string> plugin_order_from_paths(const std::string &user_path, c
     return builtin_plugin_order();
 }
 
+std::string cached_file_text(const std::string &path, FileTextCache *cache, std::size_t max_bytes)
+{
+    struct stat st {};
+    const bool present = !path.empty() && stat(path.c_str(), &st) == 0;
+    if (cache != nullptr && cache->have && cache->path == path && cache->present == present
+        && (!present
+            || (cache->device == static_cast<unsigned long long>(st.st_dev)
+                && cache->inode == static_cast<unsigned long long>(st.st_ino)
+                && cache->size == static_cast<long long>(st.st_size)
+                && cache->mtime_sec == static_cast<long long>(st.st_mtim.tv_sec)
+                && cache->mtime_nsec == st.st_mtim.tv_nsec)))
+        return cache->text;
+
+    std::string text;
+    if (present) {
+        std::ifstream input(path);
+        if (input)
+            text.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+        if (max_bytes != 0 && text.size() > max_bytes)
+            text.resize(max_bytes);
+    }
+    if (cache != nullptr) {
+        cache->have = true;
+        cache->path = path;
+        cache->present = present;
+        cache->device = present ? static_cast<unsigned long long>(st.st_dev) : 0;
+        cache->inode = present ? static_cast<unsigned long long>(st.st_ino) : 0;
+        cache->size = present ? static_cast<long long>(st.st_size) : 0;
+        cache->mtime_sec = present ? static_cast<long long>(st.st_mtim.tv_sec) : 0;
+        cache->mtime_nsec = present ? st.st_mtim.tv_nsec : 0;
+        cache->reads += 1;
+        cache->text = text;
+    }
+    return text;
+}
+
 std::vector<std::string> load_plugin_order()
 {
     std::string user;
@@ -188,7 +226,32 @@ std::vector<std::string> load_plugin_order()
         user = std::string(config) + "/upquick/bar-order";
     else if (const char *home = std::getenv("HOME"); home != nullptr && home[0] != '\0')
         user = std::string(home) + "/.config/upquick/bar-order";
-    return plugin_order_from_paths(user, "/usr/local/share/upquick/bar-order");
+    const std::string system = "/usr/local/share/upquick/bar-order";
+    static FileTextCache user_cache;
+    static FileTextCache system_cache;
+    static std::string user_path;
+    static std::string system_path;
+    static std::string user_text;
+    static std::string system_text;
+    static std::vector<std::string> order;
+    static bool have = false;
+    const std::string next_user = cached_file_text(user, &user_cache, 4096);
+    const std::string next_system = cached_file_text(system, &system_cache, 4096);
+    if (!have || user != user_path || system != system_path || next_user != user_text || next_system != system_text) {
+        const std::vector<std::string> user_ids = parse_plugin_order(next_user);
+        if (!user_ids.empty())
+            order = resolve_plugin_order(user_ids);
+        else {
+            const std::vector<std::string> system_ids = parse_plugin_order(next_system);
+            order = system_ids.empty() ? builtin_plugin_order() : resolve_plugin_order(system_ids);
+        }
+        user_path = user;
+        system_path = system;
+        user_text = next_user;
+        system_text = next_system;
+        have = true;
+    }
+    return order;
 }
 
 std::string weather_label(bool available, const std::string &text)

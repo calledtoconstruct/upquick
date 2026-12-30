@@ -82,6 +82,15 @@ void DockController::refresh_screens()
 
 void DockController::sample_bluetooth()
 {
+    const bool shared = upquick_runtime_present("bluetooth");
+    if (!bluetooth_sample_now(primary_held_, false, shared)) {
+        std::string body;
+        if (upquick_peek_runtime("bluetooth", &body) && !body.empty()) {
+            bluetooth_cache_ = body;
+            publish();
+        }
+        return;
+    }
     if (open_slot_ == "bluetooth" || menu_slot_ == "bluetooth") {
         refresh_bluetooth();
         publish();
@@ -95,46 +104,34 @@ void DockController::sample_bluetooth()
     bluetooth_cache_ = bluetooth_json(capture_stdout({"bluetoothctl", "show"}), "", "");
     if (bluetooth_cache_.empty())
         bluetooth_cache_ = "{\"available\":false,\"powered\":false,\"devices\":[]}";
+    upquick_write_runtime("bluetooth", bluetooth_cache_);
     publish();
 }
 
 void DockController::refresh_bluetooth()
 {
-    bluetooth_cache_ = bluetooth_json(capture_stdout({"bluetoothctl", "show"}),
-                                      capture_stdout({"bluetoothctl", "devices", "Paired"}),
-                                      capture_stdout({"bluetoothctl", "devices", "Connected"}));
+    const std::vector<std::string> got = capture_stdout_all({{"bluetoothctl", "show"},
+                                                             {"bluetoothctl", "devices", "Paired"},
+                                                             {"bluetoothctl", "devices", "Connected"}});
+    const std::string show = got.size() > 0 ? got[0] : std::string();
+    const std::string paired = got.size() > 1 ? got[1] : std::string();
+    const std::string connected = got.size() > 2 ? got[2] : std::string();
+    bluetooth_cache_ = bluetooth_json(show, paired, connected);
     if (bluetooth_cache_.empty())
         bluetooth_cache_ = "{\"available\":false,\"powered\":false,\"devices\":[]}";
+    upquick_write_runtime("bluetooth", bluetooth_cache_);
 }
 
 void DockController::refresh_menu_cache()
 {
     const std::string home = passwd_home();
     const char *data = std::getenv("XDG_DATA_DIRS");
-    apps_cache_ = apps_json(desktop_apps(home, data == nullptr ? std::string() : std::string(data), "i3"));
+    static MenuCatalogCache lists;
+    apps_cache_ = cached_apps_json(home, data == nullptr ? std::string() : std::string(data), "i3", &lists);
     const std::string root = up_root_path();
-    std::vector<std::string> themes = theme_names(root + "/configs/themes");
-    if (!home.empty()) {
-        const std::vector<std::string> extra = theme_names(home + "/.config/up/themes");
-        for (const std::string &name : extra) {
-            bool seen = false;
-            for (const std::string &have : themes) {
-                if (have == name)
-                    seen = true;
-            }
-            if (!seen)
-                themes.push_back(name);
-        }
-        std::sort(themes.begin(), themes.end());
-    }
-    themes_cache_ = themes_json(themes);
-    std::ifstream keys(root + "/configs/keybindings.toml");
-    std::string toml;
-    if (keys)
-        toml.assign(std::istreambuf_iterator<char>(keys), std::istreambuf_iterator<char>());
-    if (toml.size() > 256 * 1024)
-        toml.resize(256 * 1024);
-    keys_cache_ = keys_json(key_rows(toml));
+    const std::string user_themes = home.empty() ? std::string() : home + "/.config/up/themes";
+    themes_cache_ = cached_themes_json(root + "/configs/themes", user_themes, &lists);
+    keys_cache_ = cached_keys_json(root + "/configs/keybindings.toml", &lists);
     refresh_screens();
     if (apps_cache_.empty())
         apps_cache_ = "{\"apps\":[]}";
@@ -222,6 +219,7 @@ void DockController::show_menu_realm(const std::string &slot)
     menu_->set_pointer_handler([this](const char *type, double x, double y, int delta) {
         on_menu_pointer(type, x, y, delta);
     });
+    menu_->set_close_handler([this]() { close_menu(); });
     const int width = card.width >= 48 ? static_cast<int>(card.width) : 480;
     const int height = card.height >= 48 ? static_cast<int>(card.height) : 320;
     const int area_w = width_ > 0 ? width_ : 1280;
@@ -625,6 +623,7 @@ void DockController::open_background_chooser()
     menu_->set_pointer_handler([this](const char *type, double x, double y, int delta) {
         on_menu_pointer(type, x, y, delta);
     });
+    menu_->set_close_handler([this]() { close_menu(); });
     const int area_w = width_ > 0 ? width_ : 1280;
     const int area_h = height_ > 0 ? height_ : 720;
     render_backgrounds(area_w, area_h);

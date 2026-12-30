@@ -217,6 +217,162 @@ const char *kFonts[] = {
     "Monospace",
 };
 
+std::string file_stamp(const std::string &path)
+{
+    struct stat st {};
+    if (stat(path.c_str(), &st) != 0)
+        return path + " missing\n";
+    return path + " " + std::to_string(static_cast<unsigned long long>(st.st_dev)) + " "
+        + std::to_string(static_cast<unsigned long long>(st.st_ino)) + " " + std::to_string(st.st_size) + " "
+        + std::to_string(static_cast<long long>(st.st_mtim.tv_sec)) + " " + std::to_string(st.st_mtim.tv_nsec) + "\n";
+}
+
+void note_desktop_dir(const std::string &directory, std::vector<std::string> *rows)
+{
+    if (rows == nullptr || directory.empty())
+        return;
+    DIR *listing = opendir(directory.c_str());
+    if (listing == nullptr) {
+        rows->push_back(directory + " missing\n");
+        return;
+    }
+    while (const dirent *entry = readdir(listing)) {
+        const char *name = entry->d_name;
+        if (name == nullptr || name[0] == '.')
+            continue;
+        const std::string file(name);
+        const std::string suffix = ".desktop";
+        if (file.size() <= suffix.size() || file.compare(file.size() - suffix.size(), suffix.size(), suffix) != 0)
+            continue;
+        const std::string id = file.substr(0, file.size() - suffix.size());
+        if (!id_ok(id))
+            continue;
+        rows->push_back(file_stamp(directory + "/" + file));
+    }
+    closedir(listing);
+}
+
+std::string apps_stamp(const std::string &home, const std::string &data_dirs)
+{
+    std::vector<std::string> rows;
+    if (!home.empty())
+        note_desktop_dir(home + "/.local/share/applications", &rows);
+    std::string dirs = data_dirs;
+    if (dirs.empty())
+        dirs = "/usr/local/share:/usr/share";
+    std::string dir;
+    for (std::size_t i = 0; i <= dirs.size(); ++i) {
+        if (i == dirs.size() || dirs[i] == ':') {
+            if (!dir.empty())
+                note_desktop_dir(dir + "/applications", &rows);
+            dir.clear();
+        } else {
+            dir.push_back(dirs[i]);
+        }
+    }
+    std::sort(rows.begin(), rows.end());
+    std::string stamp;
+    for (const std::string &row : rows)
+        stamp += row;
+    return stamp;
+}
+
+std::string try_exec_token(const std::string &text)
+{
+    bool in_entry = false;
+    std::string line;
+    for (std::size_t i = 0; i <= text.size(); ++i) {
+        if (i != text.size() && text[i] != '\n') {
+            if (text[i] != '\r')
+                line.push_back(text[i]);
+            continue;
+        }
+        const std::string row = trim(line);
+        line.clear();
+        if (row.empty() || row[0] == '#')
+            continue;
+        if (row[0] == '[') {
+            in_entry = row == "[Desktop Entry]";
+            continue;
+        }
+        if (!in_entry)
+            continue;
+        const auto eq = row.find('=');
+        if (eq == std::string::npos)
+            continue;
+        if (trim(row.substr(0, eq)) == "TryExec")
+            return trim(row.substr(eq + 1));
+    }
+    return {};
+}
+
+void note_try_exec_dir(const std::string &directory, std::vector<std::string> *tokens, std::vector<char> *ok)
+{
+    if (tokens == nullptr || ok == nullptr || directory.empty())
+        return;
+    DIR *listing = opendir(directory.c_str());
+    if (listing == nullptr)
+        return;
+    while (const dirent *entry = readdir(listing)) {
+        const char *name = entry->d_name;
+        if (name == nullptr || name[0] == '.')
+            continue;
+        const std::string file(name);
+        const std::string suffix = ".desktop";
+        if (file.size() <= suffix.size() || file.compare(file.size() - suffix.size(), suffix.size(), suffix) != 0)
+            continue;
+        const std::string token = try_exec_token(read_limited(directory + "/" + file, 256 * 1024));
+        if (token.empty())
+            continue;
+        tokens->push_back(token);
+        ok->push_back(try_exec_ok(token) ? 1 : 0);
+    }
+    closedir(listing);
+}
+
+void collect_try_exec(const std::string &home, const std::string &data_dirs, std::vector<std::string> *tokens,
+                      std::vector<char> *ok)
+{
+    tokens->clear();
+    ok->clear();
+    if (!home.empty())
+        note_try_exec_dir(home + "/.local/share/applications", tokens, ok);
+    std::string dirs = data_dirs;
+    if (dirs.empty())
+        dirs = "/usr/local/share:/usr/share";
+    std::string dir;
+    for (std::size_t i = 0; i <= dirs.size(); ++i) {
+        if (i == dirs.size() || dirs[i] == ':') {
+            if (!dir.empty())
+                note_try_exec_dir(dir + "/applications", tokens, ok);
+            dir.clear();
+        } else {
+            dir.push_back(dirs[i]);
+        }
+    }
+}
+
+bool try_exec_still_matches(const MenuCatalogCache &cache)
+{
+    if (cache.try_exec.size() != cache.try_ok.size())
+        return false;
+    for (std::size_t i = 0; i < cache.try_exec.size(); ++i) {
+        const char now = try_exec_ok(cache.try_exec[i]) ? 1 : 0;
+        if (now != cache.try_ok[i])
+            return false;
+    }
+    return true;
+}
+
+std::string theme_dir_stamp(const std::string &directory)
+{
+    std::vector<std::string> names = theme_names(directory);
+    std::string stamp = directory + "\n";
+    for (const std::string &name : names)
+        stamp += name + "\n";
+    return stamp;
+}
+
 } // namespace
 
 bool desktop_entry_name(const std::string &text, const std::string &show_in, std::string *name)
@@ -461,6 +617,91 @@ std::string keys_json(const std::vector<KeyRow> &rows)
     writer.end_array();
     writer.end_object();
     return writer.str();
+}
+
+std::string cached_apps_json(const std::string &home, const std::string &data_dirs, const std::string &show_in,
+                             MenuCatalogCache *cache)
+{
+    const std::string stamp = apps_stamp(home, data_dirs);
+    if (cache != nullptr && cache->app_builds > 0 && cache->app_home == home && cache->app_dirs == data_dirs
+        && cache->app_show == show_in && cache->app_stamp == stamp && try_exec_still_matches(*cache))
+        return cache->app_json;
+    const std::string json = apps_json(desktop_apps(home, data_dirs, show_in));
+    if (cache != nullptr) {
+        cache->app_builds += 1;
+        cache->app_home = home;
+        cache->app_dirs = data_dirs;
+        cache->app_show = show_in;
+        cache->app_stamp = stamp;
+        cache->app_json = json;
+        collect_try_exec(home, data_dirs, &cache->try_exec, &cache->try_ok);
+    }
+    return json;
+}
+
+std::string cached_themes_json(const std::string &system_dir, const std::string &user_dir, MenuCatalogCache *cache)
+{
+    const std::string stamp = theme_dir_stamp(system_dir) + theme_dir_stamp(user_dir);
+    if (cache != nullptr && cache->theme_builds > 0 && cache->theme_stamp == stamp)
+        return cache->theme_json;
+    std::vector<std::string> themes = theme_names(system_dir);
+    if (!user_dir.empty()) {
+        const std::vector<std::string> extra = theme_names(user_dir);
+        for (const std::string &name : extra) {
+            bool seen = false;
+            for (const std::string &have : themes) {
+                if (have == name)
+                    seen = true;
+            }
+            if (!seen)
+                themes.push_back(name);
+        }
+        std::sort(themes.begin(), themes.end());
+    }
+    const std::string json = themes_json(themes);
+    if (cache != nullptr) {
+        cache->theme_builds += 1;
+        cache->theme_stamp = stamp;
+        cache->theme_json = json;
+    }
+    return json;
+}
+
+std::string cached_keys_json(const std::string &path, MenuCatalogCache *cache)
+{
+    struct stat st {};
+    const bool present = !path.empty() && stat(path.c_str(), &st) == 0;
+    if (cache != nullptr && cache->key_have && cache->key_path == path && cache->key_present == present
+        && (!present
+            || (cache->key_device == static_cast<unsigned long long>(st.st_dev)
+                && cache->key_inode == static_cast<unsigned long long>(st.st_ino)
+                && cache->key_size == static_cast<long long>(st.st_size)
+                && cache->key_mtime_sec == static_cast<long long>(st.st_mtim.tv_sec)
+                && cache->key_mtime_nsec == st.st_mtim.tv_nsec)))
+        return cache->key_json;
+    std::string toml;
+    if (present) {
+        std::ifstream input(path);
+        if (input)
+            toml.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+        if (toml.size() > 256 * 1024)
+            toml.resize(256 * 1024);
+    }
+    const std::string json = keys_json(key_rows(toml));
+    if (cache != nullptr) {
+        cache->key_builds += 1;
+        cache->key_have = true;
+        cache->key_path = path;
+        cache->key_present = present;
+        cache->key_device = present ? static_cast<unsigned long long>(st.st_dev) : 0;
+        cache->key_inode = present ? static_cast<unsigned long long>(st.st_ino) : 0;
+        cache->key_size = present ? static_cast<long long>(st.st_size) : 0;
+        cache->key_mtime_sec = present ? static_cast<long long>(st.st_mtim.tv_sec) : 0;
+        cache->key_mtime_nsec = present ? st.st_mtim.tv_nsec : 0;
+        cache->key_text = toml;
+        cache->key_json = json;
+    }
+    return json;
 }
 
 static bool current_mode_line(const std::string &row, int *width, int *height)
@@ -814,75 +1055,155 @@ bool tool_page_name(const std::string &page)
     return listed_name(kTools, sizeof kTools / sizeof kTools[0], page);
 }
 
-std::string capture_stdout(const std::vector<std::string> &argv)
+std::vector<std::string> capture_stdout_all(const std::vector<std::vector<std::string>> &commands)
 {
-    if (argv.empty() || argv_uses_shell(argv))
-        return {};
-    int fds[2] = {-1, -1};
-    if (pipe2(fds, O_CLOEXEC) != 0)
-        return {};
-    posix_spawn_file_actions_t actions;
-    if (posix_spawn_file_actions_init(&actions) != 0) {
-        close(fds[0]);
+    struct Job {
+        pid_t pid = 0;
+        int fd = -1;
+        std::string out;
+        bool started = false;
+        bool done = false;
+        bool timed_out = false;
+        std::chrono::steady_clock::time_point deadline{};
+    };
+    std::vector<Job> jobs(commands.size());
+    std::vector<std::string> results(commands.size());
+    for (std::size_t i = 0; i < commands.size(); ++i) {
+        const std::vector<std::string> &argv = commands[i];
+        if (argv.empty() || argv_uses_shell(argv)) {
+            jobs[i].done = true;
+            continue;
+        }
+        int fds[2] = {-1, -1};
+        if (pipe2(fds, O_CLOEXEC) != 0) {
+            jobs[i].done = true;
+            continue;
+        }
+        posix_spawn_file_actions_t actions;
+        if (posix_spawn_file_actions_init(&actions) != 0) {
+            close(fds[0]);
+            close(fds[1]);
+            jobs[i].done = true;
+            continue;
+        }
+        posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO);
+        posix_spawn_file_actions_addclose(&actions, fds[0]);
+        posix_spawn_file_actions_addclose(&actions, fds[1]);
+        std::vector<char *> ptrs;
+        ptrs.reserve(argv.size() + 1);
+        for (const std::string &arg : argv)
+            ptrs.push_back(const_cast<char *>(arg.c_str()));
+        ptrs.push_back(nullptr);
+        pid_t pid = 0;
+        const int rc = posix_spawnp(&pid, argv[0].c_str(), &actions, nullptr, ptrs.data(), environ);
+        posix_spawn_file_actions_destroy(&actions);
         close(fds[1]);
-        return {};
+        if (rc != 0) {
+            close(fds[0]);
+            jobs[i].done = true;
+            continue;
+        }
+        jobs[i].pid = pid;
+        jobs[i].fd = fds[0];
+        jobs[i].started = true;
+        jobs[i].deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     }
-    posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO);
-    posix_spawn_file_actions_addclose(&actions, fds[0]);
-    posix_spawn_file_actions_addclose(&actions, fds[1]);
-    std::vector<char *> ptrs;
-    ptrs.reserve(argv.size() + 1);
-    for (const std::string &arg : argv)
-        ptrs.push_back(const_cast<char *>(arg.c_str()));
-    ptrs.push_back(nullptr);
-    pid_t pid = 0;
-    const int rc = posix_spawnp(&pid, argv[0].c_str(), &actions, nullptr, ptrs.data(), environ);
-    posix_spawn_file_actions_destroy(&actions);
-    close(fds[1]);
-    if (rc != 0) {
-        close(fds[0]);
-        return {};
-    }
-    std::string out;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    bool timed_out = false;
     for (;;) {
+        bool pending = false;
+        for (const Job &job : jobs) {
+            if (!job.done)
+                pending = true;
+        }
+        if (!pending)
+            break;
         const auto now = std::chrono::steady_clock::now();
         int wait_ms = 0;
-        if (now < deadline)
-            wait_ms = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
-        pollfd slot{};
-        slot.fd = fds[0];
-        slot.events = POLLIN;
-        const int polled = poll(&slot, 1, wait_ms);
+        std::vector<pollfd> slots;
+        std::vector<std::size_t> index;
+        for (std::size_t i = 0; i < jobs.size(); ++i) {
+            Job &job = jobs[i];
+            if (job.done)
+                continue;
+            if (now >= job.deadline) {
+                job.timed_out = true;
+                job.done = true;
+                if (job.fd >= 0) {
+                    close(job.fd);
+                    job.fd = -1;
+                }
+                if (job.started)
+                    kill(job.pid, SIGKILL);
+                continue;
+            }
+            const int left = static_cast<int>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(job.deadline - now).count());
+            if (slots.empty() || left < wait_ms)
+                wait_ms = left;
+            pollfd slot{};
+            slot.fd = job.fd;
+            slot.events = POLLIN;
+            slots.push_back(slot);
+            index.push_back(i);
+        }
+        if (slots.empty())
+            continue;
+        const int polled = poll(slots.data(), static_cast<nfds_t>(slots.size()), wait_ms);
         if (polled < 0 && errno == EINTR)
             continue;
-        if (polled > 0 && (slot.revents & (POLLIN | POLLHUP)) != 0) {
+        if (polled < 0)
+            break;
+        for (std::size_t s = 0; s < slots.size(); ++s) {
+            Job &job = jobs[index[s]];
+            if (job.done || job.fd < 0)
+                continue;
+            if ((slots[s].revents & (POLLIN | POLLHUP | POLLERR)) == 0)
+                continue;
             char buf[4096];
-            const ssize_t n = read(fds[0], buf, sizeof buf);
+            const ssize_t n = read(job.fd, buf, sizeof buf);
             if (n > 0) {
-                out.append(buf, static_cast<std::size_t>(n));
-                if (out.size() > 65536) {
-                    out.resize(65536);
-                    break;
+                job.out.append(buf, static_cast<std::size_t>(n));
+                if (job.out.size() > 65536) {
+                    job.out.resize(65536);
+                    close(job.fd);
+                    job.fd = -1;
+                    job.done = true;
                 }
                 continue;
             }
-            break;
+            close(job.fd);
+            job.fd = -1;
+            job.done = true;
         }
-        if (polled == 0 || now >= deadline) {
-            timed_out = true;
-            break;
-        }
-        if (polled < 0)
-            break;
     }
-    close(fds[0]);
-    if (timed_out)
-        kill(pid, SIGKILL);
-    int status = 0;
-    waitpid(pid, &status, 0);
-    if (timed_out)
+    for (std::size_t i = 0; i < jobs.size(); ++i) {
+        Job &job = jobs[i];
+        if (job.fd >= 0) {
+            close(job.fd);
+            job.fd = -1;
+        }
+        if (!job.started)
+            continue;
+        if (!job.done) {
+            job.timed_out = true;
+            kill(job.pid, SIGKILL);
+        }
+        int status = 0;
+        waitpid(job.pid, &status, 0);
+        if (!job.timed_out)
+            results[i] = job.out;
+    }
+    return results;
+}
+
+std::string capture_stdout(const std::vector<std::string> &argv)
+{
+    const std::vector<std::string> got = capture_stdout_all({argv});
+    if (got.empty())
         return {};
-    return out;
+    return got.front();
+}
+
+bool bluetooth_sample_now(bool holds_primary, bool newly_primary, bool shared_present)
+{
+    return holds_primary || newly_primary || !shared_present;
 }

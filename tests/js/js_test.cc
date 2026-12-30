@@ -12,6 +12,7 @@
 #include <QImage>
 #include <QImageReader>
 
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -20,6 +21,8 @@
 #include <string>
 #include <vector>
 
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -1757,6 +1760,129 @@ void check_clipboard_card()
            "a click copies the newest clip", __LINE__);
 }
 
+void check_notification_lock()
+{
+    const std::string home = "/tmp/upquick-notes-lock";
+    expect(system(("rm -rf " + home + " && mkdir -p " + home + "/.local/state/up").c_str()) == 0,
+           "notification lock home", __LINE__);
+    const char *saved_state = std::getenv("XDG_STATE_HOME");
+    const std::string previous_state = saved_state == nullptr ? std::string() : saved_state;
+    const bool had_state = saved_state != nullptr;
+    unsetenv("XDG_STATE_HOME");
+
+    const std::string lock_path = home + "/.local/state/up/notifications.lock";
+    const int lock_fd = open(lock_path.c_str(), O_CREAT | O_RDWR, 0600);
+    expect(lock_fd >= 0, "notification lock file opens", __LINE__);
+    expect(lock_fd >= 0 && flock(lock_fd, LOCK_EX) == 0, "the test holds the notification lock", __LINE__);
+    const pid_t child = fork();
+    expect(child >= 0, "notification append child starts", __LINE__);
+    if (child == 0) {
+        const bool ok = append_notification(home, "Up", "held-note", "");
+        _exit(ok ? 0 : 1);
+    }
+    usleep(200 * 1000);
+    int status = 0;
+    const pid_t waited = child > 0 ? waitpid(child, &status, WNOHANG) : -1;
+    expect(waited == 0, "an append waits while another process holds the notification lock", __LINE__);
+    expect(notifications_state_json(home).find("held-note") == std::string::npos,
+           "a held notification lock keeps the notice unwritten", __LINE__);
+    if (lock_fd >= 0) {
+        flock(lock_fd, LOCK_UN);
+        close(lock_fd);
+    }
+    if (child > 0 && waited == 0)
+        waitpid(child, &status, 0);
+    expect(notifications_state_json(home).find("held-note") != std::string::npos,
+           "the notice is stored after the lock is released", __LINE__);
+    expect(append_notification(home, "Up", "held-note", ""), "the same notice can be offered again", __LINE__);
+    const std::string stored = notifications_state_json(home);
+    std::size_t copies = 0;
+    for (std::size_t at = 0; (at = stored.find("held-note", at)) != std::string::npos; at += 9)
+        ++copies;
+    expect(copies == 1, "the same notice is stored once", __LINE__);
+
+    if (had_state)
+        setenv("XDG_STATE_HOME", previous_state.c_str(), 1);
+    else
+        unsetenv("XDG_STATE_HOME");
+}
+
+void check_clipboard_scroll()
+{
+    const std::string source = plugin_source("clipboard");
+    expect(!source.empty(), "clipboard plugin source is readable for scroll", __LINE__);
+    if (source.empty())
+        return;
+    std::string items = "{\"items\":[";
+    for (int i = 0; i < 12; ++i) {
+        if (i != 0)
+            items += ',';
+        items += "{\"text\":\"clip-" + std::to_string(i) + "\"}";
+    }
+    items += "]}";
+    ActionRunner actions;
+    actions.hook = ignore_spawn;
+    JsRealm realm("clipboard", "clipboard");
+    realm.bind_actions(&actions, "/tmp");
+    realm.bind_snapshot([&items](const std::string &name) {
+        if (name == "clipboard")
+            return items;
+        if (name == "theme")
+            return std::string("{\"source\":\"theme\",\"seq\":1,\"available\":true,\"background\":\"#1e1e2e\","
+                               "\"foreground\":\"#cdd6f4\",\"accent\":\"#89b4fa\",\"urgent\":\"#f38ba8\","
+                               "\"fontSize\":13}");
+        return std::string();
+    });
+    realm.bind_grant([](double width, double height, bool) {
+        JsGrant grant;
+        grant.width = static_cast<int>(width);
+        grant.height = static_cast<int>(height);
+        return grant;
+    });
+    expect(realm.start(source, "main.js", {}) == JsStart::Ready, "clipboard scroll card loads", __LINE__);
+    expect(!realm.begin_card().closed, "clipboard scroll card opens", __LINE__);
+    realm.note_opened();
+    realm.show_card();
+    expect(realm.global_string("shown").find("clip-0") != std::string::npos, "clipboard opens on the newest clip",
+           __LINE__);
+    expect(realm.global_string("shown").find("clip-11") == std::string::npos,
+           "clipboard hides the oldest clip until the list scrolls", __LINE__);
+    for (int i = 0; i < 9; ++i)
+        realm.pointer_card("wheel", nullptr, 40, 80, -120);
+    expect(realm.global_string("shown").find("clip-11") != std::string::npos,
+           "scrolling the clipboard reaches the oldest clip", __LINE__);
+    realm.pointer_card("up", "left", 40, 50, 0);
+    expect(actions.recorded.size() == 1 && same_argv(actions.recorded[0], {"up-clipboard", "copy", "4"}),
+           "a scrolled clipboard click copies that clip's index", __LINE__);
+
+    ActionRunner skipped;
+    skipped.hook = ignore_spawn;
+    JsRealm gap("clipboard", "clipboard");
+    gap.bind_actions(&skipped, "/tmp");
+    gap.bind_snapshot([](const std::string &name) {
+        if (name == "clipboard")
+            return std::string("{\"items\":[{\"text\":\"clip-a\"},{\"text\":\"\"},{\"text\":\"clip-c\"}]}");
+        if (name == "theme")
+            return std::string("{\"source\":\"theme\",\"seq\":1,\"available\":true,\"background\":\"#1e1e2e\","
+                               "\"foreground\":\"#cdd6f4\",\"accent\":\"#89b4fa\",\"urgent\":\"#f38ba8\","
+                               "\"fontSize\":13}");
+        return std::string();
+    });
+    gap.bind_grant([](double width, double height, bool) {
+        JsGrant grant;
+        grant.width = static_cast<int>(width);
+        grant.height = static_cast<int>(height);
+        return grant;
+    });
+    expect(gap.start(source, "main.js", {}) == JsStart::Ready, "clipboard card with an empty clip loads", __LINE__);
+    expect(!gap.begin_card().closed, "clipboard card with an empty clip opens", __LINE__);
+    gap.note_opened();
+    gap.show_card();
+    gap.pointer_card("up", "left", 40, 78, 0);
+    expect(skipped.recorded.size() == 1 && same_argv(skipped.recorded[0], {"up-clipboard", "copy", "2"}),
+           "a clip after an empty label keeps its snapshot index", __LINE__);
+}
+
 void check_bar_order_follows_move()
 {
     const std::string source = plugin_source("bar-order");
@@ -1968,6 +2094,79 @@ std::string read_text_file(const std::string &path)
     return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 }
 
+void check_bluetooth_sample_choice()
+{
+    expect(bluetooth_sample_now(true, false, true), "the primary bar samples Bluetooth", __LINE__);
+    expect(!bluetooth_sample_now(false, false, true), "a bar without the lock reads a present Bluetooth file",
+           __LINE__);
+    expect(bluetooth_sample_now(false, false, false), "a missing Bluetooth file is sampled once", __LINE__);
+    expect(bluetooth_sample_now(false, true, true), "a bar that newly takes the lock samples Bluetooth", __LINE__);
+}
+
+void check_menu_list_cache()
+{
+    const std::string root = "/tmp/upquick-menu-cache";
+    expect(system(("rm -rf " + root + " && mkdir -p " + root + "/home/.local/share/applications " + root
+                   + "/share/applications " + root + "/themes " + root + "/bin")
+                      .c_str())
+               == 0,
+           "menu cache directories", __LINE__);
+    const std::string desktop = root + "/home/.local/share/applications/cache-app.desktop";
+    expect(write_text(desktop, "[Desktop Entry]\nType=Application\nName=Cache One\nExec=true\n"),
+           "wrote the first desktop file", __LINE__);
+    expect(write_text(root + "/themes/alpha.toml", "name = \"alpha\"\n"), "wrote the first theme", __LINE__);
+    expect(write_text(root + "/keys.toml", "\"Mod4+Return\" desc = \"One\"\n"), "wrote the first keys", __LINE__);
+
+    MenuCatalogCache cache;
+    const std::string first = cached_apps_json(root + "/home", root + "/share", "i3", &cache);
+    expect(first.find("Cache One") != std::string::npos, "the first app scan names the desktop file", __LINE__);
+    expect(cache.app_builds == 1, "the first app scan builds the list", __LINE__);
+    const std::string again = cached_apps_json(root + "/home", root + "/share", "i3", &cache);
+    expect(again == first, "an unchanged app scan returns the same list", __LINE__);
+    expect(cache.app_builds == 1, "an unchanged app scan does not rebuild", __LINE__);
+
+    expect(write_text(desktop, "[Desktop Entry]\nType=Application\nName=Cache Two\nExec=true\n"),
+           "rewrote the desktop file", __LINE__);
+    const std::string renamed = cached_apps_json(root + "/home", root + "/share", "i3", &cache);
+    expect(renamed.find("Cache Two") != std::string::npos, "a rewritten desktop file changes the app name", __LINE__);
+    expect(cache.app_builds == 2, "a rewritten desktop file rebuilds the app list", __LINE__);
+
+    const std::string later = root + "/bin/later-app";
+    expect(write_text(root + "/home/.local/share/applications/later.desktop",
+                      "[Desktop Entry]\nType=Application\nName=Later App\nTryExec=" + later + "\nExec=true\n"),
+           "wrote a TryExec desktop file", __LINE__);
+    const std::string hidden = cached_apps_json(root + "/home", root + "/share", "i3", &cache);
+    expect(hidden.find("Later App") == std::string::npos, "a missing TryExec binary stays hidden", __LINE__);
+    expect(write_text(later, "#!/bin/sh\n"), "wrote the TryExec binary", __LINE__);
+    chmod(later.c_str(), 0755);
+    const std::string shown = cached_apps_json(root + "/home", root + "/share", "i3", &cache);
+    expect(shown.find("Later App") != std::string::npos, "a TryExec binary that becomes executable shows the app",
+           __LINE__);
+
+    const std::string themes = cached_themes_json(root + "/themes", "", &cache);
+    expect(themes.find("alpha") != std::string::npos, "the first theme scan names the theme", __LINE__);
+    expect(cache.theme_builds == 1, "the first theme scan builds the list", __LINE__);
+    expect(cached_themes_json(root + "/themes", "", &cache) == themes, "an unchanged theme scan returns the same list",
+           __LINE__);
+    expect(cache.theme_builds == 1, "an unchanged theme scan does not rebuild", __LINE__);
+    expect(write_text(root + "/themes/beta.toml", "name = \"beta\"\n"), "wrote a second theme", __LINE__);
+    const std::string more_themes = cached_themes_json(root + "/themes", "", &cache);
+    expect(more_themes.find("beta") != std::string::npos, "a new theme file appears in the theme list", __LINE__);
+    expect(cache.theme_builds == 2, "a new theme file rebuilds the theme list", __LINE__);
+
+    const std::string keys = cached_keys_json(root + "/keys.toml", &cache);
+    expect(keys.find("Mod4+Return") != std::string::npos, "the first key scan names the binding", __LINE__);
+    expect(cache.key_builds == 1, "the first key scan builds the list", __LINE__);
+    expect(cached_keys_json(root + "/keys.toml", &cache) == keys, "an unchanged key file returns the same list",
+           __LINE__);
+    expect(cache.key_builds == 1, "an unchanged key file does not rebuild", __LINE__);
+    expect(write_text(root + "/keys.toml", "\"Mod4+Shift+Return\" desc = \"Two\"\n"), "rewrote the key file", __LINE__);
+    const std::string new_keys = cached_keys_json(root + "/keys.toml", &cache);
+    expect(new_keys.find("Mod4+Shift+Return") != std::string::npos, "a rewritten key file changes the binding",
+           __LINE__);
+    expect(cache.key_builds == 2, "a rewritten key file rebuilds the key list", __LINE__);
+}
+
 void check_listed_scan_fixes()
 {
     ActionRunner sleeper;
@@ -2139,6 +2338,13 @@ function choose() {
            __LINE__);
     expect(notes.global_string("shown").find("note-0") == std::string::npos,
            "notifications hide the oldest item once more than eight exist", __LINE__);
+    for (int i = 0; i < 9; ++i)
+        notes.pointer_card("wheel", nullptr, 40, 80, 120);
+    expect(notes.global_string("shown").find("note-0") != std::string::npos,
+           "scrolling notifications reaches the oldest item", __LINE__);
+    const std::size_t note_actions_before = note_actions.recorded.size();
+    notes.pointer_card("up", "left", 40, 50, 0);
+    expect(note_actions.recorded.size() == note_actions_before, "a notice row still does nothing", __LINE__);
     note_items = "{\"items\":[{\"app\":\"Up\",\"summary\":\"fresh-note\",\"body\":\"\"}]}";
     notes.draw_card();
     expect(notes.global_string("shown").find("fresh-note") != std::string::npos,
@@ -2271,6 +2477,24 @@ function choose() {
     const std::string hung = capture_stdout({hang});
     expect(hung.empty(), "a capture timeout is not treated as a partial success", __LINE__);
 
+    const std::string slow_a = "/tmp/upquick-slow-capture-a.sh";
+    const std::string slow_b = "/tmp/upquick-slow-capture-b.sh";
+    expect(write_text(slow_a, "#!/bin/sh\nsleep 2\nprintf alpha\n"), "wrote the first parallel capture script",
+           __LINE__);
+    expect(write_text(slow_b, "#!/bin/sh\nsleep 2\nprintf beta\n"), "wrote the second parallel capture script",
+           __LINE__);
+    chmod(slow_a.c_str(), 0755);
+    chmod(slow_b.c_str(), 0755);
+    const auto parallel_start = std::chrono::steady_clock::now();
+    const std::vector<std::string> both = capture_stdout_all({{slow_a}, {slow_b}});
+    const auto parallel_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()
+                                                                                  - parallel_start)
+                                 .count();
+    expect(both.size() == 2 && both[0] == "alpha" && both[1] == "beta",
+           "parallel capture returns each command output", __LINE__);
+    expect(parallel_ms < 3500, "parallel capture waits for the slower command, not both waits added together",
+           __LINE__);
+
     const std::string power_dir = "/tmp/upquick-power-live";
     expect(system(("rm -rf " + power_dir + " && mkdir -p " + power_dir + "/bin " + power_dir + "/up").c_str()) == 0,
            "power live directory", __LINE__);
@@ -2380,6 +2604,10 @@ int main(int argc, char **argv)
     check_monitors_refresh_and_cells();
     check_lock_fallback_and_rate();
     check_clipboard_card();
+    check_clipboard_scroll();
+    check_notification_lock();
+    check_bluetooth_sample_choice();
+    check_menu_list_cache();
     check_listed_scan_fixes();
     check_background_over_plugin_cap();
     check_background_orientation();

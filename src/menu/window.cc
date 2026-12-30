@@ -1,5 +1,6 @@
 #include "menu/window.h"
 
+#include "menu/dismiss.h"
 #include "x11/atoms.h"
 
 #include <QGuiApplication>
@@ -151,6 +152,7 @@ MenuWindow::MenuWindow(QWidget *parent)
 
 MenuWindow::~MenuWindow()
 {
+    ungrab_pointer();
     ungrab_keyboard();
     remove_filter();
 }
@@ -178,10 +180,12 @@ void MenuWindow::open_at(int origin_x, int origin_y, int area_w, int area_h, int
     activateWindow();
     setFocus(Qt::OtherFocusReason);
     grab_keyboard();
+    grab_pointer();
 }
 
 void MenuWindow::close_menu()
 {
+    ungrab_pointer();
     ungrab_keyboard();
     hide();
 }
@@ -217,17 +221,24 @@ void MenuWindow::set_pointer_handler(std::function<void(const char *, double, do
     pointer_fn_ = std::move(fn);
 }
 
+void MenuWindow::set_close_handler(std::function<void()> fn)
+{
+    close_fn_ = std::move(fn);
+}
+
 void MenuWindow::showEvent(QShowEvent *event)
 {
     QWidget::showEvent(event);
     apply_x11();
     install_filter();
     grab_keyboard();
+    grab_pointer();
     setFocus(Qt::OtherFocusReason);
 }
 
 void MenuWindow::hideEvent(QHideEvent *event)
 {
+    ungrab_pointer();
     ungrab_keyboard();
     remove_filter();
     QWidget::hideEvent(event);
@@ -293,6 +304,12 @@ bool MenuWindow::nativeEventFilter(const QByteArray &eventType, void *message, q
     const xcb_window_t window = static_cast<xcb_window_t>(winId());
     if (code == XCB_BUTTON_PRESS) {
         auto *button = reinterpret_cast<xcb_button_press_event_t *>(event);
+        if (menu_outside_press(button->detail, button->event, window,
+                               button->event_x, button->event_y, width(), height())) {
+            if (close_fn_)
+                close_fn_();
+            return true;
+        }
         if (button->event != window)
             return false;
         if (button->detail == 4 || button->detail == 5) {
@@ -391,6 +408,41 @@ void MenuWindow::grab_keyboard()
     if (reply != nullptr && !grabbed_)
         std::fprintf(stderr, "upquick: menu keyboard grab failed status=%u\n", reply->status);
     std::free(reply);
+}
+
+void MenuWindow::grab_pointer()
+{
+    xcb_connection_t *xcb = connection();
+    if (xcb == nullptr || pointer_grabbed_)
+        return;
+    const xcb_window_t window = static_cast<xcb_window_t>(winId());
+    if (window == XCB_NONE)
+        return;
+    // owner_events stays true so a press inside the menu still reaches the card.
+    // A press outside is reported on this window with coordinates outside it.
+    xcb_grab_pointer_reply_t *reply = xcb_grab_pointer_reply(
+        xcb,
+        xcb_grab_pointer(xcb, 1, window,
+                         XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_BUTTON_RELEASE
+                             | XCB_EVENT_MASK_POINTER_MOTION,
+                         XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC, XCB_NONE, XCB_NONE,
+                         XCB_CURRENT_TIME),
+        nullptr);
+    pointer_grabbed_ = reply != nullptr && reply->status == XCB_GRAB_STATUS_SUCCESS;
+    std::free(reply);
+    xcb_flush(xcb);
+}
+
+void MenuWindow::ungrab_pointer()
+{
+    if (!pointer_grabbed_)
+        return;
+    xcb_connection_t *xcb = connection();
+    if (xcb != nullptr) {
+        xcb_ungrab_pointer(xcb, XCB_CURRENT_TIME);
+        xcb_flush(xcb);
+    }
+    pointer_grabbed_ = false;
 }
 
 void MenuWindow::ungrab_keyboard()

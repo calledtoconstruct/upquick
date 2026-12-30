@@ -29,6 +29,7 @@ public:
     void set_clear(bool clear);
     void set_key_handler(std::function<void(const std::string &key)> fn);
     void set_pointer_handler(std::function<void(const char *type, double x, double y, int delta)> fn);
+    void set_close_handler(std::function<void()> fn);
 
     bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *result) override;
 
@@ -47,15 +48,19 @@ private:
     void remove_filter();
     void grab_keyboard();
     void ungrab_keyboard();
+    void grab_pointer();
+    void ungrab_pointer();
     void take_key(const std::string &key);
 
     void sync_kind();
 
     QImage frame_;
     bool grabbed_ = false;
+    bool pointer_grabbed_ = false;
     bool x11_ready_ = false;
     bool filter_on_ = false;
     bool clear_ = false;
     std::function<void(const std::string &key)> key_fn_;
     std::function<void(const char *type, double x, double y, int delta)> pointer_fn_;
+    std::function<void()> close_fn_;
 };

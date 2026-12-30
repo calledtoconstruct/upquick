@@ -17,4 +17,5 @@ SOURCES = row_test.cc \
     ../../src/data/i3.cc \
     ../../src/data/theme.cc \
     ../../src/data/actions.cc \
-    ../../src/bar/layout.cc
+    ../../src/bar/layout.cc \
+    ../../src/menu/dismiss.cc

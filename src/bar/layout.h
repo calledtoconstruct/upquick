@@ -321,6 +321,20 @@ std::vector<std::string> resolve_plugin_order(const std::vector<std::string> &re
 std::vector<std::string> plugin_order_from_paths(const std::string &user_path,
                                                  const std::string &system_path);
 std::vector<std::string> load_plugin_order();
+// Remembers one file's text until its device, inode, size, or modification time changes.
+struct FileTextCache {
+    bool have = false;
+    std::string path;
+    bool present = false;
+    unsigned long long device = 0;
+    unsigned long long inode = 0;
+    long long size = 0;
+    long long mtime_sec = 0;
+    long mtime_nsec = 0;
+    int reads = 0;
+    std::string text;
+};
+std::string cached_file_text(const std::string &path, FileTextCache *cache, std::size_t max_bytes);
 // separate or single. together, each, empty, and unknown read as separate. list reads as single.
 std::string desk_mode_from_screens(const std::string &screens);
 // An empty pin takes the menu and pick files. A pin on the focused output takes them.
