@@ -17,6 +17,7 @@ var fontRows = [];
 var keyRows = [];
 var pickRows = [];
 var pickTitle = "";
+var notice = "";
 var shellApi = null;
 
 var titles = {
@@ -337,16 +338,30 @@ function loadLists() {
   rebuild();
 }
 
+function commandName(row) {
+  if (row && row.action === "version")
+    return "up-version";
+  if (row && row.action)
+    return String(row.action);
+  return "command";
+}
+
 function ask(row) {
   if (!row)
     return;
+  notice = "";
   try {
+    var result;
     if (row.detail)
-      shellApi.request(row.action, row.detail);
+      result = shellApi.request(row.action, row.detail);
     else if (row.action)
-      shellApi.request(row.action);
+      result = shellApi.request(row.action);
+    if (result && result.text)
+      notice = String(result.text);
+    else if (!result || result.ok !== true)
+      notice = "Could not run " + commandName(row);
   } catch (error) {
-    void error;
+    notice = "Could not run " + commandName(row);
   }
 }
 
@@ -436,13 +451,14 @@ function hexColor(value, fallback) {
 }
 
 function palette() {
-  var colors = { background: "#1e1e2e", foreground: "#cdd6f4", accent: "#89b4fa" };
+  var colors = { background: "#1e1e2e", foreground: "#cdd6f4", accent: "#89b4fa", urgent: "#f38ba8" };
   try {
     var theme = shellApi && shellApi.data ? shellApi.data.get("theme") : null;
     if (theme && theme.available !== false) {
       colors.background = hexColor(theme.background, colors.background);
       colors.foreground = hexColor(theme.foreground, colors.foreground);
       colors.accent = hexColor(theme.accent, colors.accent);
+      colors.urgent = hexColor(theme.urgent, colors.urgent);
     }
   } catch (error) {
     void error;
@@ -456,7 +472,9 @@ function paint(ctx) {
   var heading = pickTitle || titles[page] || "Go";
   if (query)
     heading = heading + "  " + query;
-  ctx.fillText(heading, 16, 18, { size: 14, color: colors.accent, align: "left", baseline: "middle" });
+  if (notice)
+    heading = notice;
+  ctx.fillText(heading, 16, 18, { size: 14, color: notice ? colors.urgent : colors.accent, align: "left", baseline: "middle" });
   if (!shown.length) {
     ctx.fillText("Nothing matches", 16, HEADER + 18, { size: 13, color: colors.foreground, align: "left", baseline: "middle" });
     return;
@@ -484,6 +502,7 @@ function load(shell) {
     surface.requestSize({ width: WIDTH, height: HEIGHT });
     surface.onShow = function () {
       query = "";
+      notice = "";
       cursor = 0;
       scroll = 0;
       try {

@@ -1384,6 +1384,32 @@ std::string attach_desk(const std::string &screens, const std::string &home)
     return out;
 }
 
+std::string installed_up_version(const std::string &up_root)
+{
+    const std::string path = root_of(up_root) + "/version";
+    std::ifstream in(path);
+    if (!in)
+        return {};
+    std::string line;
+    std::getline(in, line);
+    if (!line.empty() && line.back() == '\r')
+        line.pop_back();
+    std::size_t begin = 0;
+    std::size_t end = line.size();
+    while (begin < end && (line[begin] == ' ' || line[begin] == '\t'))
+        ++begin;
+    while (end > begin && (line[end - 1] == ' ' || line[end - 1] == '\t'))
+        --end;
+    line = line.substr(begin, end - begin);
+    if (line.empty() || line.size() > 80)
+        return {};
+    for (unsigned char c : line) {
+        if (c < 32 || c > 126)
+            return {};
+    }
+    return line;
+}
+
 ShellRequest shell_request(const std::string &action, const std::string &detail, const std::string &home,
                            const std::string &up_root, const std::string &data_dirs)
 {

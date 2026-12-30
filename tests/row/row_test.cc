@@ -323,6 +323,33 @@ void check_commands()
     }
 }
 
+void check_spawn_failure()
+{
+    int hooks = 0;
+    ActionRunner hooked;
+    hooked.hook_user = &hooks;
+    hooked.hook = [](const std::vector<std::string> &, void *user) {
+        *static_cast<int *>(user) += 1;
+    };
+    expect(hooked.spawn_argv({"up-version", "--notify"}), "hook records the version argv", __LINE__);
+    expect_int(hooks, 1, "version hook ran once", __LINE__);
+    expect_int(hooked.posix_spawns, 0, "version hook does not posix_spawn", __LINE__);
+    expect(hooked.recorded.size() == 1 && hooked.recorded[0] == std::vector<std::string>{"up-version", "--notify"},
+           "version argv is recorded", __LINE__);
+    expect(!hooked.spawn_argv({"/bin/sh", "-c", "true"}), "hook still refuses a shell argv", __LINE__);
+    expect_int(hooks, 1, "a refused shell argv does not call the hook", __LINE__);
+
+    ActionRunner real;
+    expect(!real.spawn_argv({"upquick-no-such-up-version", "--notify"}),
+           "a missing program is a failed spawn", __LINE__);
+    expect_int(real.posix_spawns, 0, "a failed spawn is not counted", __LINE__);
+    expect(real.recorded.size() == 1, "a failed spawn still records the argv", __LINE__);
+    expect(real.spawn_argv({"/bin/true"}), "an installed program spawns", __LINE__);
+    expect_int(real.posix_spawns, 1, "a successful spawn is counted", __LINE__);
+    real.wait_children();
+    expect(!real.spawn_argv({"/bin/sh", "-c", "true"}), "posix_spawn still refuses a shell", __LINE__);
+}
+
 void check_clicks()
 {
     expect(module_click("system-menu").id == "system-menu", "menu click", __LINE__);
@@ -1607,6 +1634,7 @@ int main()
     check_battery();
     check_volume();
     check_commands();
+    check_spawn_failure();
     check_clicks();
     check_press();
     check_window();

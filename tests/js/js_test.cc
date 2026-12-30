@@ -618,6 +618,25 @@ function two() {
     expect(pair.call_hook("two"), "pair hook", __LINE__);
     expect_str(pair.global_string("name"), "aCommandRate", "a second request in one hook is CommandRate", __LINE__);
     expect(paced.recorded.size() == 1 && paced.posix_spawns == 0, "one hook stores one request", __LINE__);
+
+    ActionRunner version_hook;
+    version_hook.hook = ignore_spawn;
+    JsRealm version_realm("menu", "menu");
+    version_realm.bind_actions(&version_hook, "/tmp");
+    const char *version_src = R"JS(
+var name = "";
+function show() {
+  try { var r = shell.request("version"); name = r && r.ok ? "ok" : "fail"; }
+  catch (e) { name = e && e.name ? e.name : "other"; }
+}
+)JS";
+    expect(version_realm.start(version_src, "main.js", {}) == JsStart::Ready, "version request script loads",
+           __LINE__);
+    expect(version_realm.call_hook("show"), "version hook", __LINE__);
+    expect_str(version_realm.global_string("name"), "ok", "a hooked version request succeeds", __LINE__);
+    expect(version_hook.recorded.size() == 1 && version_hook.recorded[0] == std::vector<std::string>{"up-version", "--notify"},
+           "hook records up-version --notify", __LINE__);
+    expect(version_hook.posix_spawns == 0, "version hook does not posix_spawn", __LINE__);
 }
 
 std::string menu_plugin()
@@ -803,7 +822,9 @@ void check_hardware_requests()
     const ShellRequest listed = shell_request("workspace-mode", "list", "/tmp", "/up", "");
     expect(listed.kind == RequestKind::Unbound, "one list is no longer a mode", __LINE__);
     const ShellRequest version = shell_request("version", "", "/tmp", "/up", "");
+    expect(version.kind == RequestKind::Spawn, "version is a spawn", __LINE__);
     expect(same_argv(version.argv, {"up-version", "--notify"}), "version shows the installed release", __LINE__);
+    expect(!argv_uses_shell(version.argv), "version argv has no shell", __LINE__);
     const ShellRequest bad_mode = shell_request("workspace-mode", "sideways", "/tmp", "/up", "");
     expect(bad_mode.kind == RequestKind::Unbound, "an unknown desk mode is rejected", __LINE__);
     const ShellRequest mirror = shell_request("monitor-role", "mirror HDMI-1", "/tmp", "/up", "");
@@ -2169,6 +2190,197 @@ void check_menu_list_cache()
     expect(cache.key_builds == 2, "a rewritten key file rebuilds the key list", __LINE__);
 }
 
+struct SavedPair {
+    std::string path;
+    std::string root;
+    bool had_path = false;
+    bool had_root = false;
+};
+
+SavedPair save_path_root()
+{
+    SavedPair saved;
+    const char *path = std::getenv("PATH");
+    const char *root = std::getenv("UP_ROOT");
+    saved.had_path = path != nullptr;
+    saved.had_root = root != nullptr;
+    saved.path = path == nullptr ? std::string() : std::string(path);
+    saved.root = root == nullptr ? std::string() : std::string(root);
+    return saved;
+}
+
+void restore_path_root(const SavedPair &saved)
+{
+    if (saved.had_path)
+        setenv("PATH", saved.path.c_str(), 1);
+    else
+        unsetenv("PATH");
+    if (saved.had_root)
+        setenv("UP_ROOT", saved.root.c_str(), 1);
+    else
+        unsetenv("UP_ROOT");
+}
+
+bool write_exec(const std::string &path, const std::string &body)
+{
+    if (!write_text(path, body))
+        return false;
+    return ::chmod(path.c_str(), 0755) == 0;
+}
+
+void check_version_spawn_feedback()
+{
+    const SavedPair saved = save_path_root();
+    const std::string dir = "/tmp/upquick-version-" + std::to_string(::getpid());
+    expect(system(("rm -rf " + dir + " && mkdir -p " + dir + "/bin " + dir + "/empty").c_str()) == 0,
+           "version test directories", __LINE__);
+    setenv("PATH", (dir + "/empty").c_str(), 1);
+    setenv("UP_ROOT", dir.c_str(), 1);
+
+    ActionRunner missing;
+    JsRealm missing_realm("menu", "menu");
+    missing_realm.bind_actions(&missing, "/tmp");
+    const char *ask = R"JS(
+var name = "";
+var text = "";
+function show() {
+  try {
+    var r = shell.request("version");
+    name = r && r.ok ? "ok" : "fail";
+    text = r && r.text ? String(r.text) : "";
+  } catch (e) {
+    name = e && e.name ? e.name : "other";
+  }
+}
+)JS";
+    expect(missing_realm.start(ask, "main.js", {}) == JsStart::Ready, "missing version script loads", __LINE__);
+    expect(missing_realm.call_hook("show"), "missing version hook", __LINE__);
+    expect_str(missing_realm.global_string("name"), "fail", "a missing up-version is not ok", __LINE__);
+    expect_str(missing_realm.global_string("text"), "", "a missing version file adds no text", __LINE__);
+    expect(missing.recorded.size() == 1 && same_argv(missing.recorded[0], {"up-version", "--notify"}),
+           "failed version still records the argv", __LINE__);
+    expect(missing.posix_spawns == 0, "a missing up-version does not count a spawn", __LINE__);
+
+    expect(write_text(dir + "/version", "0.6.8\n"), "wrote the version file", __LINE__);
+    ActionRunner fallback;
+    JsRealm fallback_realm("menu", "menu");
+    fallback_realm.bind_actions(&fallback, "/tmp");
+    expect(fallback_realm.start(ask, "main.js", {}) == JsStart::Ready, "fallback version script loads", __LINE__);
+    expect(fallback_realm.call_hook("show"), "fallback version hook", __LINE__);
+    expect_str(fallback_realm.global_string("name"), "ok", "a version file covers a missing up-version", __LINE__);
+    expect_str(fallback_realm.global_string("text"), "0.6.8", "fallback text is the version file", __LINE__);
+    expect(fallback.posix_spawns == 0, "version fallback does not spawn a shell", __LINE__);
+
+    expect(write_exec(dir + "/bin/up-version", "#!/bin/sh\nexit 0\n"), "wrote a stub up-version", __LINE__);
+    // posix_spawnp searches the process PATH, not the child envp.
+    setenv("PATH", (dir + "/bin").c_str(), 1);
+    ActionRunner present;
+    JsRealm present_realm("menu", "menu");
+    present_realm.bind_actions(&present, "/tmp");
+    expect(present_realm.start(ask, "main.js", {}) == JsStart::Ready, "present version script loads", __LINE__);
+    expect(present_realm.call_hook("show"), "present version hook", __LINE__);
+    expect_str(present_realm.global_string("name"), "ok", "an installed up-version request succeeds", __LINE__);
+    expect_str(present_realm.global_string("text"), "", "a successful spawn does not use the file fallback",
+               __LINE__);
+    expect(present.posix_spawns == 1, "an installed up-version posix_spawns", __LINE__);
+    present.wait_children();
+
+    restore_path_root(saved);
+    expect(system(("rm -rf " + dir).c_str()) == 0, "removed the version test directory", __LINE__);
+}
+
+void bind_menu_theme(JsRealm &realm)
+{
+    realm.bind_snapshot([](const std::string &name) {
+        if (name == "menu-page")
+            return std::string("{\"page\":\"main\"}");
+        if (name == "apps")
+            return std::string("{\"apps\":[]}");
+        if (name == "themes")
+            return std::string("{\"themes\":[]}");
+        if (name == "fonts")
+            return std::string("{\"fonts\":[]}");
+        if (name == "keys")
+            return std::string("{\"keys\":[]}");
+        if (name == "pick")
+            return std::string("{\"title\":\"\",\"rows\":[]}");
+        if (name == "theme")
+            return std::string("{\"source\":\"theme\",\"seq\":1,\"available\":true,\"background\":\"#1e1e2e\","
+                               "\"foreground\":\"#cdd6f4\",\"accent\":\"#89b4fa\",\"urgent\":\"#f38ba8\","
+                               "\"fontSize\":13}");
+        return std::string();
+    });
+    realm.bind_grant([](double width, double height, bool) {
+        JsGrant grant;
+        grant.width = static_cast<int>(width);
+        grant.height = static_cast<int>(height);
+        return grant;
+    });
+}
+
+void choose_menu_row(JsRealm &realm, const char *word)
+{
+    realm.show_card();
+    for (const char *letter = word; *letter != '\0'; ++letter)
+        realm.key_card(std::string(1, *letter).c_str());
+    realm.key_card("Return");
+}
+
+void check_menu_spawn_feedback()
+{
+    const std::string source = menu_plugin();
+    expect(!source.empty(), "menu plugin source is readable", __LINE__);
+    if (source.empty())
+        return;
+
+    const SavedPair saved = save_path_root();
+    const std::string dir = "/tmp/upquick-menu-spawn-" + std::to_string(::getpid());
+    expect(system(("rm -rf " + dir + " && mkdir -p " + dir + "/empty").c_str()) == 0, "menu spawn directories",
+           __LINE__);
+    setenv("PATH", (dir + "/empty").c_str(), 1);
+    setenv("UP_ROOT", dir.c_str(), 1);
+
+    ActionRunner missing;
+    JsRealm missing_menu("menu", "menu");
+    missing_menu.bind_actions(&missing, "/tmp");
+    bind_menu_theme(missing_menu);
+    expect(missing_menu.start(source, "main.js", {}) == JsStart::Ready, "menu loads for a missing version",
+           __LINE__);
+    expect(!missing_menu.begin_card().closed, "menu opens for a missing version", __LINE__);
+    missing_menu.note_opened();
+    choose_menu_row(missing_menu, "version");
+    expect_str(missing_menu.global_string("notice"), "Could not run up-version",
+               "a missing up-version tells the user", __LINE__);
+
+    expect(write_text(dir + "/version", "Up Linux 0.6.8\n"), "wrote the menu version file", __LINE__);
+    ActionRunner fallback;
+    JsRealm fallback_menu("menu", "menu");
+    fallback_menu.bind_actions(&fallback, "/tmp");
+    bind_menu_theme(fallback_menu);
+    expect(fallback_menu.start(source, "main.js", {}) == JsStart::Ready, "menu loads for a version file",
+           __LINE__);
+    expect(!fallback_menu.begin_card().closed, "menu opens for a version file", __LINE__);
+    fallback_menu.note_opened();
+    choose_menu_row(fallback_menu, "version");
+    expect_str(fallback_menu.global_string("notice"), "Up Linux 0.6.8",
+               "the version row falls back to the version file", __LINE__);
+
+    ActionRunner shot;
+    JsRealm shot_menu("menu", "menu");
+    shot_menu.bind_actions(&shot, "/tmp");
+    bind_menu_theme(shot_menu);
+    expect(shot_menu.start(source, "main.js", {}) == JsStart::Ready, "menu loads for a missing screenshot",
+           __LINE__);
+    expect(!shot_menu.begin_card().closed, "menu opens for a missing screenshot", __LINE__);
+    shot_menu.note_opened();
+    choose_menu_row(shot_menu, "screenshot");
+    expect(shot_menu.global_string("notice").find("Could not run") == 0,
+           "a missing screenshot command tells the user", __LINE__);
+
+    restore_path_root(saved);
+    expect(system(("rm -rf " + dir).c_str()) == 0, "removed the menu spawn directory", __LINE__);
+}
+
 void check_listed_scan_fixes()
 {
     ActionRunner sleeper;
@@ -2611,6 +2823,8 @@ int main(int argc, char **argv)
     check_bluetooth_sample_choice();
     check_menu_list_cache();
     check_listed_scan_fixes();
+    check_version_spawn_feedback();
+    check_menu_spawn_feedback();
     check_background_over_plugin_cap();
     check_background_orientation();
     if (g_failures != 0) {
