@@ -22,7 +22,6 @@ public:
     virtual ~PopupHost() = default;
     // module_id is empty once the popup is unmapped. Handoff changes it without an unmap.
     virtual void popup_changed(const std::string &module_id, bool mapped) = 0;
-    // Content size, after chrome. Fires once when a motion settles while mapped.
     virtual void popup_settled(int content_width, int content_height) { (void)content_width; (void)content_height; }
 };
 
@@ -50,12 +49,10 @@ public:
     // replace is false when onDraw throws: the last frame stays, and the stripe is shown.
     void set_cached_frame(QImage image, bool replace, bool urgent);
 
-    // C++ stand-in for the plugin. No JavaScript. Does not run from a bar click.
     SurfaceGrant open_module(const std::string &module_id, double width, double height);
     SurfaceGrant request_size(double width, double height);
     SurfaceGrant handoff_module(const std::string &module_id, double width, double height);
     void close_popup();
-    // Fullscreen and a moved output. Not the close curve.
     void unmap_popup();
 
     bool popup_mapped() const;

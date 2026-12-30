@@ -1,5 +1,3 @@
-// Volume card. Reads the shell volume and theme snapshots only.
-
 var CARD_WIDTH = 420;
 var CARD_HEIGHT = 196;
 var PAD = 16;

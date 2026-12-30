@@ -16,7 +16,7 @@ int clamp_percent(int percent)
     return percent;
 }
 
-} // namespace
+}
 
 unsigned percent_to_pa(int percent)
 {

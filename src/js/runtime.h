@@ -15,7 +15,6 @@ struct JsAsset {
     std::vector<unsigned char> rgba;
 };
 
-// Result of a size request. closed means SurfaceClosed. range means RangeError.
 struct JsGrant {
     bool range = false;
     bool closed = false;
@@ -51,7 +50,6 @@ public:
     void bind_close(std::function<void()> fn);
     void bind_schedule(std::function<void()> fn);
     void bind_fonts(std::function<void(std::string *ui, std::string *icon, int *px)> fn);
-    // replace stores the rasterized frame. urgent keeps the previous frame.
     void bind_frame(std::function<void(QImage image, bool replace, bool urgent)> fn);
     void bind_request(std::function<void(const std::string &action, const std::string &detail)> fn);
 

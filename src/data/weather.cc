@@ -144,7 +144,7 @@ std::string day_label(const CivilTime &today, int offset)
     return kWeekdays[weekday_index(year, month, day)];
 }
 
-} // namespace
+}
 
 bool weather_coordinates_ok(double latitude, double longitude)
 {

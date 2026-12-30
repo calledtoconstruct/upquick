@@ -3,7 +3,6 @@
 #include <cstdint>
 #include <string>
 
-// Fake or real sink level. No sink name.
 struct VolumeSink {
     bool present = false;
     int percent = 0;

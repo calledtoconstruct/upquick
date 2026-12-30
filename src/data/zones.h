@@ -7,7 +7,6 @@
 #include <string>
 #include <vector>
 
-// One civil clock. No zoneinfo path and no epoch.
 struct ZoneReading {
     std::string label;
     int hour = 0;

@@ -15,7 +15,6 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <utility>
 
 namespace {
@@ -46,7 +45,7 @@ QColor color_from(const std::string &hex, const QColor &fallback)
     return QColor(channels[0], channels[1], channels[2]);
 }
 
-} // namespace
+}
 
 UpQuickSurface::UpQuickSurface(QWidget *parent)
     : QWidget(parent)
@@ -573,6 +572,7 @@ bool UpQuickSurface::nativeEventFilter(const QByteArray &eventType, void *messag
     if (button->event == popup) {
         const bool inside = button->event_x >= 0 && button->event_y >= 0 && button->event_x < width()
             && button->event_y < height();
+        // Inside the window, including the shadow, does not dismiss. Right and middle neither.
         if (inside)
             return false;
     }
@@ -622,7 +622,6 @@ void UpQuickSurface::paintEvent(QPaintEvent *)
 
 void UpQuickSurface::mousePressEvent(QMouseEvent *event)
 {
-    // Inside the window, including the shadow, does not dismiss. Right and middle neither.
     if (event != nullptr)
         event->accept();
 }

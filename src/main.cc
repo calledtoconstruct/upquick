@@ -10,7 +10,6 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <iostream>
 #include <string>
 
@@ -28,26 +27,6 @@ std::string one_line(std::string text)
     return text;
 }
 
-int wait_for_pick()
-{
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
-    while (std::chrono::steady_clock::now() < deadline) {
-        std::string reply;
-        if (upquick_take_runtime("pick-reply", &reply)) {
-            while (!reply.empty() && (reply.back() == '\n' || reply.back() == '\r'))
-                reply.pop_back();
-            if (reply.empty())
-                return 1;
-            std::fputs(reply.c_str(), stdout);
-            std::fputc('\n', stdout);
-            return 0;
-        }
-        const struct timespec step{0, 50 * 1000 * 1000};
-        nanosleep(&step, nullptr);
-    }
-    return 1;
-}
-
 int print_pick_reply(std::string reply)
 {
     while (!reply.empty() && (reply.back() == '\n' || reply.back() == '\r'))
@@ -57,6 +36,24 @@ int print_pick_reply(std::string reply)
     std::fputs(reply.c_str(), stdout);
     std::fputc('\n', stdout);
     return 0;
+}
+
+int wait_for_pick()
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+    while (std::chrono::steady_clock::now() < deadline) {
+        std::string reply;
+        if (upquick_take_runtime("pick-reply", &reply))
+            return print_pick_reply(reply);
+        const struct timespec step{0, 50 * 1000 * 1000};
+        nanosleep(&step, nullptr);
+    }
+    return 1;
+}
+
+std::string menu_token(const std::string &page)
+{
+    return page.empty() || menu_page_name(page) || tool_page_name(page) ? page : "main";
 }
 
 int run_temporary_pick(const std::string &body)
@@ -154,7 +151,7 @@ int signal_menu(const std::string &page)
             std::fprintf(stderr, "upquick: lock busy\n");
             return 1;
         }
-        const std::string token = page.empty() || menu_page_name(page) || tool_page_name(page) ? page : "main";
+        const std::string token = menu_token(page);
         if (!upquick_write_runtime("menu", token + "\n"))
             return 1;
         return 0;
@@ -170,12 +167,11 @@ int signal_menu(const std::string &page)
     DockController controller(&bar);
     if (!controller.start(process_start))
         return 1;
-    const std::string token = page.empty() || menu_page_name(page) || tool_page_name(page) ? page : "main";
-    controller.open_page(token);
+    controller.open_page(menu_token(page));
     return app.exec();
 }
 
-} // namespace
+}
 
 int main(int argc, char **argv)
 {

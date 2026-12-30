@@ -373,7 +373,7 @@ std::string theme_dir_stamp(const std::string &directory)
     return stamp;
 }
 
-} // namespace
+}
 
 bool desktop_entry_name(const std::string &text, const std::string &show_in, std::string *name)
 {
@@ -890,7 +890,7 @@ void read_lines(const std::string &text, const std::function<void(const std::str
     }
 }
 
-} // namespace
+}
 
 std::string bluetooth_json(const std::string &show, const std::string &paired, const std::string &connected)
 {

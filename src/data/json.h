@@ -5,7 +5,6 @@
 #include <utility>
 #include <vector>
 
-// Small JSON subset for snapshots and i3 payloads. Not a plugin API.
 struct JsonValue {
     enum class Type { Null, Bool, Number, String, Array, Object };
 
@@ -25,7 +24,6 @@ bool json_parse(const std::string &input, JsonValue *value);
 
 std::string json_escape(const std::string &value);
 
-// Compact writer. Objects and arrays only, in the order keys are added.
 class JsonWriter {
 public:
     void begin_object();

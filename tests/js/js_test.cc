@@ -542,10 +542,6 @@ function missing() {
   try { shell.request("launch-app", "upquick-no-such-desktop-entry"); name = "called"; }
   catch (e) { name = e && e.name ? e.name : "other"; }
 }
-function shot() {
-  try { var r = shell.request("screenshot"); name = r && r.ok ? "ok" : "fail"; }
-  catch (e) { name = e && e.name ? e.name : "other"; }
-}
 function theme() {
   try { var r = shell.request("set-theme", "everforest"); name = r && r.ok ? "ok" : "fail"; }
   catch (e) { name = e && e.name ? e.name : "other"; }

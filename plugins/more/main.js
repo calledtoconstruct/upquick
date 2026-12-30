@@ -1,5 +1,3 @@
-// Absent hardware. The bar hides these chips and this flyout names each one.
-
 var WIDTH = 480;
 var HEIGHT = 320;
 var HEADER = 36;

@@ -23,7 +23,7 @@ std::uint64_t parse_kib(const std::string &line)
     return static_cast<std::uint64_t>(value);
 }
 
-} // namespace
+}
 
 std::string memory_used_text(std::uint64_t used_kib)
 {

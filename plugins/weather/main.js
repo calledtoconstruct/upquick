@@ -1,5 +1,3 @@
-// Weather card. Paints the shell snapshot only.
-
 var CARD_W = 336;
 var CARD_H = 180;
 var DEFAULT_BG = "#1e1e2e";

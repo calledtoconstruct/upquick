@@ -1,6 +1,5 @@
 #pragma once
 
-// Open, resize, and handoff use ease-out cubic. Close uses ease-in cubic.
 inline double ease_out_cubic(double t)
 {
     const double u = 1.0 - t;

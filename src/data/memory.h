@@ -11,7 +11,6 @@ struct MemorySnapshot {
     std::string text;
 };
 
-// used text matches polybar %used%: MiB with 0 decimals under 1 GiB, else GiB with 2.
 std::string memory_used_text(std::uint64_t used_kib);
 MemorySnapshot memory_from_kib(std::uint64_t total_kib, std::uint64_t available_kib, std::uint64_t seq);
 MemorySnapshot read_memory(std::uint64_t seq);

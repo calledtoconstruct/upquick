@@ -58,7 +58,7 @@ std::string quote_i3(const std::string &name)
     return out;
 }
 
-} // namespace
+}
 
 I3Snapshot i3_pending(std::uint64_t seq)
 {
@@ -279,7 +279,7 @@ bool any_occupied(const std::vector<I3Workspace> &workspaces)
     return false;
 }
 
-} // namespace
+}
 
 void i3_mark_occupied(const std::string &tree, std::vector<I3Workspace> *workspaces)
 {
@@ -350,7 +350,7 @@ bool workspace_scroll_choice(const std::vector<I3Workspace> &workspaces, int dir
     return true;
 }
 
-} // namespace
+}
 
 std::string workspace_scroll_name(const std::vector<I3Workspace> &workspaces, int direction)
 {
@@ -798,7 +798,7 @@ bool focus_command(const std::string &path, const std::string &command)
     return i3_ipc_call(path, kCommand, command, &reply) && i3_command_succeeded(reply);
 }
 
-} // namespace
+}
 
 bool i3_command_succeeded(const std::string &payload)
 {

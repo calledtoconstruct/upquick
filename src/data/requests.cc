@@ -27,6 +27,9 @@
 
 extern char **environ;
 
+static std::string config_root(const std::string &home);
+std::string config_up(const std::string &home);
+
 namespace {
 
 ShellRequest unknown_request()
@@ -69,24 +72,6 @@ std::string root_of(const std::string &up_root)
 std::string script_path(const std::string &up_root, const char *name)
 {
     return root_of(up_root) + "/configs/scripts/" + name;
-}
-
-std::string config_root(const std::string &home)
-{
-    const char *xdg = std::getenv("XDG_CONFIG_HOME");
-    if (xdg != nullptr && xdg[0] != '\0')
-        return xdg;
-    if (home.empty())
-        return {};
-    return home + "/.config";
-}
-
-std::string config_up(const std::string &home)
-{
-    const std::string root = config_root(home);
-    if (root.empty())
-        return {};
-    return root + "/up";
 }
 
 std::string state_up(const std::string &home)
@@ -569,7 +554,25 @@ std::string json_string_field(const JsonValue &root, const char *key)
     return value->text;
 }
 
-} // namespace
+}
+
+static std::string config_root(const std::string &home)
+{
+    const char *xdg = std::getenv("XDG_CONFIG_HOME");
+    if (xdg != nullptr && xdg[0] != '\0')
+        return xdg;
+    if (home.empty())
+        return {};
+    return home + "/.config";
+}
+
+std::string config_up(const std::string &home)
+{
+    const std::string root = config_root(home);
+    if (root.empty())
+        return {};
+    return root + "/up";
+}
 
 bool request_action_ok(const std::string &action)
 {
@@ -1009,7 +1012,6 @@ bool desk_name_text_ok(const std::string &text)
     return true;
 }
 
-// Primary outputs first, then the others, each in the order the JSON listed them.
 std::vector<std::string> desk_output_names(const std::string &screens)
 {
     std::vector<std::string> primary;
@@ -1087,7 +1089,6 @@ std::vector<std::string> desk_output_names(const std::string &screens)
     return kept;
 }
 
-// A saved line is used only when it has one count per output, each at least 1, summing to the pool.
 std::vector<int> saved_desk_split(const std::string &folder, int outputs)
 {
     std::vector<int> counts;

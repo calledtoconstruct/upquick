@@ -124,7 +124,7 @@ std::string read_order_file(const std::string &path)
     return text;
 }
 
-} // namespace
+}
 
 std::vector<std::string> builtin_plugin_order()
 {
@@ -297,8 +297,6 @@ int mix_channel(int from, int toward, int percent)
     return (from * (100 - percent) + toward * percent + 50) / 100;
 }
 
-// A saved split is one count per output, each at least 1, summing to the pool.
-// Anything else uses the even split of that pool.
 std::vector<int> single_split(const JsonValue &root, int outputs)
 {
     std::vector<int> counts;
@@ -329,7 +327,7 @@ std::vector<int> single_split(const JsonValue &root, int outputs)
     return equal_split(outputs);
 }
 
-} // namespace
+}
 
 int desk_group_number(const std::string &mode, const std::vector<int> &split, int index)
 {
@@ -434,7 +432,7 @@ DeskFocus desk_focus_of(const ModuleView &module)
     return focus;
 }
 
-} // namespace
+}
 
 DeskFocus next_desk_focus(const std::vector<ModuleView> &modules, DeskFocus current)
 {

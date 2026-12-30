@@ -37,9 +37,6 @@ public:
     explicit DockController(UpQuickBar *bar);
     ~DockController() override;
 
-    // Queries RandR and maps when a connected output is selected.
-    // The pin query is bounded by 500 ms from process_start.
-    // False only when there is no xcb connection. No output keeps running.
     bool start(std::chrono::steady_clock::time_point process_start);
 
     bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *result) override;

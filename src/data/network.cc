@@ -96,7 +96,7 @@ bool read_iw_quality(int fd, const std::string &name, int *quality, int *max_qua
     return true;
 }
 
-} // namespace
+}
 
 int wireless_signal_percent(int quality, int max_quality)
 {
@@ -149,7 +149,6 @@ NetworkSnapshot read_network(std::uint64_t seq)
         (void)noise;
         if (count < 3)
             continue;
-        // Local only: operstate and the wireless ioctls. Not a snapshot field.
         const std::string iface = name;
         if (!name_ok(iface))
             continue;

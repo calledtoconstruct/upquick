@@ -3,7 +3,6 @@
 #include <cstdint>
 #include <string>
 
-// Wireless link only. The interface name is not a field.
 struct WirelessReading {
     bool up = false;
     bool signal_known = false;
@@ -19,7 +18,6 @@ struct NetworkSnapshot {
     int signal = 0;
 };
 
-// Round quality / max_quality into 0..100. A non-positive max is 70.
 int wireless_signal_percent(int quality, int max_quality);
 
 NetworkSnapshot network_from_reading(const WirelessReading &reading, std::uint64_t seq);

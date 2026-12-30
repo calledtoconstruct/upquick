@@ -55,12 +55,6 @@ struct Fd {
         return fd;
     }
 
-    int release()
-    {
-        const int value = fd;
-        fd = -1;
-        return value;
-    }
 };
 
 std::string trim_slash(std::string path)
@@ -518,8 +512,6 @@ bool candidate_allowed(const PluginProgram &program, const ShellConfig &config)
 {
     const bool enabled = listed(config.enabled, program.id);
     const bool disabled = listed(config.disabled, program.id);
-    if (enabled && disabled)
-        return false;
     if (disabled)
         return false;
     if (program.user)
@@ -529,7 +521,7 @@ bool candidate_allowed(const PluginProgram &program, const ShellConfig &config)
     return enabled;
 }
 
-} // namespace
+}
 
 ThemeFile read_theme_file(const LoaderEnv &env, const std::string &path)
 {

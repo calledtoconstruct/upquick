@@ -1,6 +1,5 @@
 #pragma once
 
-// One popup motion. No timer and no X. The shell samples it.
 inline constexpr int kOpenMs = 180;
 inline constexpr int kCloseMs = 140;
 inline constexpr int kResizeMs = 120;
@@ -27,8 +26,6 @@ struct MotionFrame {
     bool mapped = false;
 };
 
-// Height and x can finish on different deadlines. The phase waits for the longer one.
-// A handoff's 80 ms x move does not stretch a shorter height deadline out to 120 ms.
 class PopupMotion {
 public:
     MotionPhase phase() const;
@@ -42,17 +39,13 @@ public:
     int deadline_ms() const;
 
     void queue_open(const MotionBox &target);
-    // False after close has started, or when the window is closed. Close wins over a queued size.
     bool queue_size(const MotionBox &target);
     void queue_handoff(const MotionBox &target);
     void queue_close();
-    // Records the clock for the next commit without sampling. Ticks still call frame().
     void note_elapsed(int elapsed_ms);
-    // Applies one queued intent. False when nothing was queued. A second close is not queued.
     bool commit();
     void force_unmap();
 
-    // Elapsed is milliseconds since the current motion started. Past 250 ms jumps to the end.
     MotionFrame frame(int elapsed_ms);
 
 private:

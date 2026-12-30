@@ -1,5 +1,3 @@
-// Displays. Scale makes the interface larger. Separate and Single are desk modes.
-
 var WIDTH = 480;
 var HEIGHT = 320;
 var ROW_H = 22;

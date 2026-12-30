@@ -90,7 +90,6 @@ ReadFile read_nofollow_at(int dirfd, const std::string &name, std::size_t cap);
 // Walk every absolute component with openat and O_NOFOLLOW, including the last.
 ReadFile read_nofollow_file(const std::string &absolute, std::size_t cap);
 
-// True when both IHDR edges are in 1..256. Size is the caller's check.
 bool png_ihdr_ok(const std::string &bytes);
 
 LoadResult load_plugins(const LoaderEnv &env);

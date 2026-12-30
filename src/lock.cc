@@ -23,6 +23,34 @@ bool runtime_is_directory(const char *path)
     return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
+std::string runtime_base(const char *runtime)
+{
+    std::string dir(runtime);
+    while (dir.size() > 1 && dir.back() == '/')
+        dir.pop_back();
+    return dir;
+}
+
+bool read_runtime_fd(int fd, std::string *text)
+{
+    char buf[4096];
+    for (;;) {
+        const ssize_t n = read(fd, buf, sizeof buf);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            return false;
+        }
+        if (n == 0)
+            return true;
+        text->append(buf, static_cast<std::size_t>(n));
+        if (text->size() > 65536) {
+            text->resize(65536);
+            return true;
+        }
+    }
+}
+
 bool screen_token(const char *monitor)
 {
     if (monitor == nullptr || monitor[0] == '\0' || monitor[0] == '-')
@@ -40,7 +68,7 @@ bool screen_token(const char *monitor)
     return true;
 }
 
-} // namespace
+}
 
 std::string upquick_lock_path(const char *xdg_runtime_dir,
                               bool runtime_dir_exists,
@@ -51,12 +79,8 @@ std::string upquick_lock_path(const char *xdg_runtime_dir,
     if (screen_token(monitor))
         name += std::string("-") + monitor;
     name += ".lock";
-    if (runtime_dir_exists && xdg_runtime_dir != nullptr && xdg_runtime_dir[0] != '\0') {
-        std::string dir(xdg_runtime_dir);
-        while (dir.size() > 1 && dir.back() == '/')
-            dir.pop_back();
-        return dir + "/" + name;
-    }
+    if (runtime_dir_exists && xdg_runtime_dir != nullptr && xdg_runtime_dir[0] != '\0')
+        return runtime_base(xdg_runtime_dir) + "/" + name;
     return "/tmp/" + name;
 }
 
@@ -103,18 +127,7 @@ bool ProcessLock::acquire()
 
 bool ProcessLock::acquire_primary()
 {
-    const char *runtime = getenv("XDG_RUNTIME_DIR");
-    const std::string path = upquick_lock_path(
-        runtime, runtime_is_directory(runtime), static_cast<unsigned>(getuid()));
-    const int fd = open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
-    if (fd < 0)
-        return false;
-    if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
-        fd_ = fd;
-        return true;
-    }
-    close(fd);
-    return false;
+    return acquire_immediate(nullptr);
 }
 
 bool ProcessLock::acquire_immediate(bool *busy)
@@ -144,12 +157,8 @@ std::string upquick_runtime_path(const char *suffix)
     const char *runtime = getenv("XDG_RUNTIME_DIR");
     const std::string name = "upquick-" + std::to_string(static_cast<unsigned>(getuid())) + "."
         + (suffix == nullptr ? std::string("signal") : std::string(suffix));
-    if (runtime_is_directory(runtime)) {
-        std::string dir(runtime);
-        while (dir.size() > 1 && dir.back() == '/')
-            dir.pop_back();
-        return dir + "/" + name;
-    }
+    if (runtime_is_directory(runtime))
+        return runtime_base(runtime) + "/" + name;
     return "/tmp/" + name;
 }
 
@@ -185,23 +194,10 @@ bool upquick_take_runtime(const char *suffix, std::string *body)
     if (fd < 0)
         return false;
     std::string text;
-    char buf[4096];
-    for (;;) {
-        const ssize_t n = read(fd, buf, sizeof buf);
-        if (n < 0) {
-            if (errno == EINTR)
-                continue;
-            close(fd);
-            unlink(path.c_str());
-            return false;
-        }
-        if (n == 0)
-            break;
-        text.append(buf, static_cast<std::size_t>(n));
-        if (text.size() > 65536) {
-            text.resize(65536);
-            break;
-        }
+    if (!read_runtime_fd(fd, &text)) {
+        close(fd);
+        unlink(path.c_str());
+        return false;
     }
     close(fd);
     unlink(path.c_str());
@@ -225,22 +221,9 @@ bool upquick_peek_runtime(const char *suffix, std::string *body)
     if (fd < 0)
         return false;
     std::string text;
-    char buf[4096];
-    for (;;) {
-        const ssize_t n = read(fd, buf, sizeof buf);
-        if (n < 0) {
-            if (errno == EINTR)
-                continue;
-            close(fd);
-            return false;
-        }
-        if (n == 0)
-            break;
-        text.append(buf, static_cast<std::size_t>(n));
-        if (text.size() > 65536) {
-            text.resize(65536);
-            break;
-        }
+    if (!read_runtime_fd(fd, &text)) {
+        close(fd);
+        return false;
     }
     close(fd);
     if (body != nullptr)

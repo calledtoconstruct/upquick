@@ -4,7 +4,6 @@
 #include <string>
 #include <vector>
 
-// One RandR output, in the order xrandr --query lists them.
 struct Output {
     std::string name;
     int x = 0;
@@ -22,7 +21,5 @@ std::string monitor_pin(const std::string &monitor_env,
                         bool xrandr_on_path,
                         const std::string &xrandr_query);
 
-// Pin if that output is connected. Otherwise the connected primary, otherwise
-// the first connected output. Empty when nothing is connected.
 std::optional<Output> select_output(const std::string &pin,
                                     const std::vector<Output> &outputs);

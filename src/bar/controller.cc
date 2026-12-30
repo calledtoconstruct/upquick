@@ -45,8 +45,6 @@
 #include <signal.h>
 #include <unistd.h>
 #include <sys/stat.h>
-#include <signal.h>
-#include <unistd.h>
 #include <xcb/randr.h>
 #include <xcb/xcb.h>
 
@@ -264,7 +262,7 @@ bool activate_window(xcb_connection_t *connection, xcb_window_t root, xcb_window
     return true;
 }
 
-} // namespace
+}
 
 class CardPointerFilter : public QObject {
 public:
@@ -564,13 +562,7 @@ namespace {
 
 std::string desk_up_dir()
 {
-    const char *xdg = std::getenv("XDG_CONFIG_HOME");
-    if (xdg != nullptr && xdg[0] != '\0')
-        return std::string(xdg) + "/up";
-    const std::string home = passwd_home();
-    if (home.empty())
-        return {};
-    return home + "/.config/up";
+    return config_up(passwd_home());
 }
 
 std::string desk_file(const char *name)
@@ -597,8 +589,6 @@ void ensure_dir(const std::string &dir)
     mkdir(dir.c_str(), 0755);
 }
 
-// First line 1 while editing. Second line is the output that owns the keyboard.
-// Removed on Escape.
 void set_desk_editing(bool on, const std::string &owner)
 {
     const std::string dir = desk_up_dir();
@@ -619,8 +609,6 @@ void set_desk_editing(bool on, const std::string &owner)
     out << '\n';
 }
 
-// Mode, split, names, editing, cells, a place rejection, and night light.
-// A change to any of them refreshes the screens snapshot.
 std::string saved_desk_stamp()
 {
     static FileTextCache caches[7];
@@ -637,7 +625,6 @@ std::string saved_desk_stamp()
     return stamp;
 }
 
-// Missing enabled counts as on. A pin that is not listed is off.
 bool output_on_for_pin(const std::string &screens, const std::string &pin)
 {
     if (pin.empty())
@@ -661,7 +648,7 @@ bool output_on_for_pin(const std::string &screens, const std::string &pin)
     return false;
 }
 
-} // namespace
+}
 
 void DockController::poll_inputs()
 {
@@ -799,7 +786,6 @@ void DockController::run_command(const std::string &id)
         open_page("main");
         return;
     }
-    // The storage item is one window. Focus it when it is already open.
     if (id == "disk-usage" && !actions_.uses_replacement("disk-usage")) {
         xcb_connection_t *connection = nullptr;
         if (qApp != nullptr) {

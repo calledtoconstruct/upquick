@@ -106,7 +106,7 @@ void fetch_on_worker(QObject *worker,
     }
 }
 
-} // namespace
+}
 
 WeatherClient::WeatherClient(QObject *parent)
     : QObject(parent)
