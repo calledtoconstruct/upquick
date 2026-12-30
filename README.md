@@ -44,3 +44,7 @@ Issues #1–#13 are closed. Each note is a comment on the issue. The workflow la
 | [#11](http://meriupol/joseph/upquick/-/work_items/11) | QuickJS confinement |
 | [#12](http://meriupol/joseph/upquick/-/work_items/12) | Loader boundary with up-plugin |
 | [#13](http://meriupol/joseph/upquick/-/work_items/13) | Window, focus, and animation limits |
+
+## License
+
+UpQuick is MIT licensed. See [LICENSE](LICENSE). It uses Qt 6 (LGPL-3.0) and quickjs-ng (MIT) as dynamically linked dependencies.
