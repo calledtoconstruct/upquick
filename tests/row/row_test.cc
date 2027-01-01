@@ -148,6 +148,44 @@ void check_labels()
     const NetworkSnapshot connected = network_from_reading(up, 2);
     expect_str(network_label(connected), "80%", "network signal", __LINE__);
     expect(!network_label_urgent(connected), "signal is not urgent", __LINE__);
+
+    WirelessReading wired;
+    wired.up = true;
+    wired.signal_known = false;
+    const NetworkSnapshot cable = network_from_reading(wired, 3);
+    expect_str(network_label(cable), "up", "wired network is up", __LINE__);
+    expect(!network_label_urgent(cable), "wired network is not urgent", __LINE__);
+    expect_str(network_json(cable),
+               "{\"source\":\"network\",\"seq\":3,\"available\":true,\"up\":true,\"signal\":null}",
+               "wired network json", __LINE__);
+
+    char net_root[] = "/tmp/upquick-net-XXXXXX";
+    if (mkdtemp(net_root) == nullptr) {
+        fail(__LINE__, "wired network fixture");
+    } else {
+        const std::string root = net_root;
+        mkdir((root + "/proc").c_str(), 0755);
+        mkdir((root + "/proc/net").c_str(), 0755);
+        mkdir((root + "/sys").c_str(), 0755);
+        mkdir((root + "/sys/class").c_str(), 0755);
+        mkdir((root + "/sys/class/net").c_str(), 0755);
+        mkdir((root + "/sys/class/net/eth0").c_str(), 0755);
+        {
+            std::ofstream wireless(root + "/proc/net/wireless");
+            wireless << "Inter-| sta-|   Quality        |   Discarded packets\n";
+            wireless << " face | tus | link level noise |  nwid  crypt   frag\n";
+        }
+        {
+            std::ofstream state(root + "/sys/class/net/eth0/operstate");
+            state << "up\n";
+        }
+        setenv("UPQUICK_NET_ROOT", root.c_str(), 1);
+        const NetworkSnapshot live = read_network(4);
+        unsetenv("UPQUICK_NET_ROOT");
+        expect(live.up, "wired fixture is up", __LINE__);
+        expect(!live.signal_known, "wired fixture has no signal", __LINE__);
+        expect_str(network_label(live), "up", "wired fixture label", __LINE__);
+    }
 }
 
 void check_battery()
