@@ -600,6 +600,83 @@ std::vector<KeyRow> key_rows(const std::string &toml)
     return rows;
 }
 
+bool quoted_field(const std::string &row, const char *field, std::string *out)
+{
+    const auto at = row.find(std::string(field) + " =");
+    if (at == std::string::npos)
+        return false;
+    const auto quote = row.find('"', at);
+    if (quote == std::string::npos)
+        return false;
+    const auto close = row.find('"', quote + 1);
+    if (close == std::string::npos)
+        return false;
+    *out = row.substr(quote + 1, close - quote - 1);
+    return true;
+}
+
+void apply_key_overrides(std::vector<KeyRow> *rows, const std::string &toml)
+{
+    std::string line;
+    for (std::size_t i = 0; i <= toml.size(); ++i) {
+        if (i != toml.size() && toml[i] != '\n') {
+            if (toml[i] != '\r')
+                line.push_back(toml[i]);
+            continue;
+        }
+        const std::string row = trim(line);
+        line.clear();
+        if (row.size() < 5 || row[0] != '"')
+            continue;
+        const auto end = row.find('"', 1);
+        if (end == std::string::npos)
+            continue;
+        const std::string keys = row.substr(1, end - 1);
+        if (keys.empty())
+            continue;
+        std::string command;
+        const bool have_command = quoted_field(row, "command", &command);
+        std::string desc;
+        quoted_field(row, "desc", &desc);
+        if (have_command && command.empty()) {
+            rows->erase(std::remove_if(rows->begin(), rows->end(),
+                                       [&](const KeyRow &item) { return item.keys == keys; }),
+                        rows->end());
+            continue;
+        }
+        if (desc.empty())
+            continue;
+        bool replaced = false;
+        for (KeyRow &item : *rows) {
+            if (item.keys == keys) {
+                item.desc = desc;
+                replaced = true;
+            }
+        }
+        if (!replaced) {
+            KeyRow item;
+            item.keys = keys;
+            item.desc = desc;
+            rows->push_back(std::move(item));
+        }
+    }
+}
+
+std::string read_key_file(const std::string &path, bool *present)
+{
+    struct stat st {};
+    *present = !path.empty() && stat(path.c_str(), &st) == 0;
+    if (!*present)
+        return {};
+    std::ifstream input(path);
+    std::string toml;
+    if (input)
+        toml.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    if (toml.size() > 256 * 1024)
+        toml.resize(256 * 1024);
+    return toml;
+}
+
 std::string keys_json(const std::vector<KeyRow> &rows)
 {
     JsonWriter writer;
@@ -669,35 +746,57 @@ std::string cached_themes_json(const std::string &system_dir, const std::string 
 
 std::string cached_keys_json(const std::string &path, MenuCatalogCache *cache)
 {
+    return cached_keys_json(path, std::string(), cache);
+}
+
+std::string cached_keys_json(const std::string &path, const std::string &override_path, MenuCatalogCache *cache)
+{
     struct stat st {};
+    struct stat override_st {};
     const bool present = !path.empty() && stat(path.c_str(), &st) == 0;
-    if (cache != nullptr && cache->key_have && cache->key_path == path && cache->key_present == present
+    const bool override_present = !override_path.empty() && stat(override_path.c_str(), &override_st) == 0;
+    const bool same_base = cache != nullptr && cache->key_have && cache->key_path == path
+        && cache->key_override_path == override_path && cache->key_present == present
+        && cache->key_override_present == override_present
         && (!present
             || (cache->key_device == static_cast<unsigned long long>(st.st_dev)
                 && cache->key_inode == static_cast<unsigned long long>(st.st_ino)
                 && cache->key_size == static_cast<long long>(st.st_size)
                 && cache->key_mtime_sec == static_cast<long long>(st.st_mtim.tv_sec)
-                && cache->key_mtime_nsec == st.st_mtim.tv_nsec)))
+                && cache->key_mtime_nsec == st.st_mtim.tv_nsec))
+        && (!override_present
+            || (cache->key_override_device == static_cast<unsigned long long>(override_st.st_dev)
+                && cache->key_override_inode == static_cast<unsigned long long>(override_st.st_ino)
+                && cache->key_override_size == static_cast<long long>(override_st.st_size)
+                && cache->key_override_mtime_sec == static_cast<long long>(override_st.st_mtim.tv_sec)
+                && cache->key_override_mtime_nsec == override_st.st_mtim.tv_nsec));
+    if (same_base)
         return cache->key_json;
-    std::string toml;
-    if (present) {
-        std::ifstream input(path);
-        if (input)
-            toml.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
-        if (toml.size() > 256 * 1024)
-            toml.resize(256 * 1024);
+    bool ignored = false;
+    const std::string toml = read_key_file(path, &ignored);
+    std::vector<KeyRow> rows = key_rows(toml);
+    if (override_present) {
+        const std::string overrides = read_key_file(override_path, &ignored);
+        apply_key_overrides(&rows, overrides);
     }
-    const std::string json = keys_json(key_rows(toml));
+    const std::string json = keys_json(rows);
     if (cache != nullptr) {
         cache->key_builds += 1;
         cache->key_have = true;
         cache->key_path = path;
+        cache->key_override_path = override_path;
         cache->key_present = present;
+        cache->key_override_present = override_present;
         cache->key_device = present ? static_cast<unsigned long long>(st.st_dev) : 0;
         cache->key_inode = present ? static_cast<unsigned long long>(st.st_ino) : 0;
         cache->key_size = present ? static_cast<long long>(st.st_size) : 0;
         cache->key_mtime_sec = present ? static_cast<long long>(st.st_mtim.tv_sec) : 0;
         cache->key_mtime_nsec = present ? st.st_mtim.tv_nsec : 0;
+        cache->key_override_device = override_present ? static_cast<unsigned long long>(override_st.st_dev) : 0;
+        cache->key_override_inode = override_present ? static_cast<unsigned long long>(override_st.st_ino) : 0;
+        cache->key_override_size = override_present ? static_cast<long long>(override_st.st_size) : 0;
+        cache->key_override_mtime_sec = override_present ? static_cast<long long>(override_st.st_mtim.tv_sec) : 0;
+        cache->key_override_mtime_nsec = override_present ? override_st.st_mtim.tv_nsec : 0;
         cache->key_text = toml;
         cache->key_json = json;
     }

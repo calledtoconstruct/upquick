@@ -2184,6 +2184,30 @@ void check_menu_list_cache()
     expect(new_keys.find("Mod4+Shift+Return") != std::string::npos, "a rewritten key file changes the binding",
            __LINE__);
     expect(cache.key_builds == 2, "a rewritten key file rebuilds the key list", __LINE__);
+
+    expect(write_text(root + "/keys.toml",
+                      "\"Super+Return\" = { desc = \"Open terminal\", command = \"alacritty\" }\n"),
+           "wrote the base shortcut", __LINE__);
+    expect(write_text(root + "/keys-overrides.toml",
+                      "\"Super+Return\" = { desc = \"Open my terminal\", command = \"foot\" }\n"
+                      "\"Super+Shift+Y\" = { desc = \"Open VLC\", command = \"vlc\" }\n"),
+           "wrote shortcut overrides", __LINE__);
+    MenuCatalogCache overrides;
+    const std::string merged = cached_keys_json(root + "/keys.toml", root + "/keys-overrides.toml", &overrides);
+    expect(merged.find("Open my terminal") != std::string::npos, "an override replaces the shortcut description",
+           __LINE__);
+    expect(merged.find("Open terminal") == std::string::npos, "the replaced shortcut description is gone", __LINE__);
+    expect(merged.find("Open VLC") != std::string::npos, "an override adds a shortcut", __LINE__);
+    expect(overrides.key_builds == 1, "the first override scan builds the list", __LINE__);
+    expect(cached_keys_json(root + "/keys.toml", root + "/keys-overrides.toml", &overrides) == merged,
+           "an unchanged override file returns the same list", __LINE__);
+    expect(overrides.key_builds == 1, "an unchanged override file does not rebuild", __LINE__);
+    expect(write_text(root + "/keys-overrides.toml", "\"Super+Return\" = { desc = \"\", command = \"\" }\n"),
+           "wrote a disabling override", __LINE__);
+    const std::string disabled = cached_keys_json(root + "/keys.toml", root + "/keys-overrides.toml", &overrides);
+    expect(disabled.find("Super+Return") == std::string::npos, "an empty override command removes the shortcut",
+           __LINE__);
+    expect(overrides.key_builds == 2, "a rewritten override file rebuilds the key list", __LINE__);
 }
 
 struct SavedPair {

@@ -131,7 +131,8 @@ void DockController::refresh_menu_cache()
     const std::string root = up_root_path();
     const std::string user_themes = home.empty() ? std::string() : home + "/.config/up/themes";
     themes_cache_ = cached_themes_json(root + "/configs/themes", user_themes, &lists);
-    keys_cache_ = cached_keys_json(root + "/configs/keybindings.toml", &lists);
+    const std::string key_overrides = home.empty() ? std::string() : home + "/.config/up/keybindings-overrides.toml";
+    keys_cache_ = cached_keys_json(root + "/configs/keybindings.toml", key_overrides, &lists);
     refresh_screens();
     if (apps_cache_.empty())
         apps_cache_ = "{\"apps\":[]}";

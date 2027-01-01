@@ -49,20 +49,28 @@ struct MenuCatalogCache {
     std::string theme_stamp;
     std::string theme_json;
     std::string key_path;
+    std::string key_override_path;
     std::string key_text;
     std::string key_json;
     bool key_have = false;
     bool key_present = false;
+    bool key_override_present = false;
     unsigned long long key_device = 0;
     unsigned long long key_inode = 0;
     long long key_size = 0;
     long long key_mtime_sec = 0;
     long key_mtime_nsec = 0;
+    unsigned long long key_override_device = 0;
+    unsigned long long key_override_inode = 0;
+    long long key_override_size = 0;
+    long long key_override_mtime_sec = 0;
+    long key_override_mtime_nsec = 0;
 };
 std::string cached_apps_json(const std::string &home, const std::string &data_dirs, const std::string &show_in,
                              MenuCatalogCache *cache);
 std::string cached_themes_json(const std::string &system_dir, const std::string &user_dir, MenuCatalogCache *cache);
 std::string cached_keys_json(const std::string &path, MenuCatalogCache *cache);
+std::string cached_keys_json(const std::string &path, const std::string &override_path, MenuCatalogCache *cache);
 
 bool font_choice(const std::string &name);
 std::string fonts_json();

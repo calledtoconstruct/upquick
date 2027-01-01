@@ -5,10 +5,12 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <string>
 
+#include <dirent.h>
 #include <linux/wireless.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -30,11 +32,19 @@ bool name_ok(const std::string &name)
     return !name.empty() && name != "." && name != ".." && name.find('/') == std::string::npos;
 }
 
+std::string net_path(const char *path)
+{
+    const char *root = std::getenv("UPQUICK_NET_ROOT");
+    if (root == nullptr || root[0] == '\0')
+        return path;
+    return std::string(root) + path;
+}
+
 bool iface_up(const std::string &name)
 {
     if (!name_ok(name))
         return false;
-    std::ifstream in("/sys/class/net/" + name + "/operstate");
+    std::ifstream in(net_path(("/sys/class/net/" + name + "/operstate").c_str()));
     if (!in)
         return false;
     std::string state;
@@ -126,7 +136,7 @@ NetworkSnapshot network_from_reading(const WirelessReading &reading, std::uint64
 NetworkSnapshot read_network(std::uint64_t seq)
 {
     const int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-    std::ifstream in("/proc/net/wireless");
+    std::ifstream in(net_path("/proc/net/wireless"));
     WirelessReading chosen;
     bool have = false;
     bool have_up = false;
@@ -171,6 +181,29 @@ NetworkSnapshot read_network(std::uint64_t seq)
             have_up = true;
         }
     }
+    if (!have_up) {
+        DIR *dir = ::opendir(net_path("/sys/class/net").c_str());
+        if (dir != nullptr) {
+            while (dirent *entry = ::readdir(dir)) {
+                const std::string iface = entry->d_name;
+                if (!name_ok(iface) || iface == "lo")
+                    continue;
+                const std::string base = "/sys/class/net/" + iface;
+                if (::access(net_path((base + "/wireless").c_str()).c_str(), F_OK) == 0
+                    || ::access(net_path((base + "/phy80211").c_str()).c_str(), F_OK) == 0)
+                    continue;
+                if (!iface_up(iface))
+                    continue;
+                chosen.up = true;
+                chosen.signal_known = false;
+                chosen.signal = 0;
+                have = true;
+                have_up = true;
+                break;
+            }
+            ::closedir(dir);
+        }
+    }
     if (!have) {
         chosen.up = false;
         chosen.signal_known = false;
@@ -209,11 +242,11 @@ std::string network_label(const NetworkSnapshot &snapshot)
     if (!snapshot.available || !snapshot.up)
         return "down";
     if (!snapshot.signal_known)
-        return "down";
+        return "up";
     return std::to_string(snapshot.signal) + "%";
 }
 
 bool network_label_urgent(const NetworkSnapshot &snapshot)
 {
-    return !snapshot.available || !snapshot.up || !snapshot.signal_known;
+    return !snapshot.available || !snapshot.up;
 }
